@@ -164,6 +164,65 @@ pkgs.testers.runNixOSTest {
         t.assertEqual(2, latest.count("Returning this machine with suspend"))
         t.assertEqual(1, latest.count("perhaps inhibited"))
 
+    with subtest("a desktop session lets the machine return while idle, but not once used"):
+        # A graphical session, whose idle and lock hints its desktop sets.
+        machine.succeed(
+            "systemd-run --unit=desk -p PAMName=login -p User=alice "
+            "-E XDG_SESSION_TYPE=wayland -E XDG_SESSION_CLASS=user "
+            "${pkgs.coreutils}/bin/sleep infinity"
+        )
+        # alice's service manager has a session of its own.
+        machine.wait_until_succeeds("loginctl list-sessions --no-legend | grep -q 'alice.* user '")
+        rows = [r.split() for r in machine.succeed("loginctl list-sessions --no-legend").splitlines()]
+        session = next(r[0] for r in rows if "alice" in r and "user" in r)
+        path = machine.succeed(
+            "busctl call org.freedesktop.login1 /org/freedesktop/login1 "
+            f"org.freedesktop.login1.Manager GetSession s {session}"
+        ).split('"')[1]
+
+        def hint(name, value):
+            machine.succeed(
+                f"busctl call org.freedesktop.login1 {path} "
+                f"org.freedesktop.login1.Session Set{name}Hint b {value}"
+            )
+
+        before = suspended()
+        alarm(10)
+        machine.execute("systemctl suspend >&2 &", check_return=False)
+        reconnect()
+        resumed = int(fields()["resumed"])
+        confirm(resumed - 5, resumed)
+        said("Staying up: alice's session is neither idle nor locked")
+        alarm(30)
+        hint("Locked", "true")
+        hint("Idle", "true")
+        reconnect()
+        t.assertEqual(before + 2, suspended())
+
+        # Unlocking after the wake is use, though a job kept it up anyway.
+        resumed = int(fields()["resumed"])
+        job = machine.succeed(
+            "runuser -u compute-worker -- compute worker submit --no-checkpoint -- sleep 60"
+        ).strip()
+        machine.wait_until_succeeds(f"test -e {queue}/{job}/started", timeout=30)
+        confirm(resumed - 5, resumed)
+        said("Staying up: compute-")
+        hint("Locked", "false")
+        said("alice unlocked their session, so this machine stays up")
+        machine.succeed(f"runuser -u compute-worker -- compute worker cancel {job}")
+        machine.wait_until_succeeds(f"grep -qx cancelled {queue}/{job}/result", timeout=30)
+
+        # So is any activity after the wake, as at an idle daemon's resume.
+        alarm(10)
+        machine.execute("systemctl suspend >&2 &", check_return=False)
+        reconnect()
+        resumed = int(fields()["resumed"])
+        hint("Idle", "false")
+        confirm(resumed - 5, resumed)
+        said("alice became active, so this machine stays up")
+        t.assertEqual(before + 3, suspended())
+        machine.systemctl("stop desk.service")
+
     with subtest("a reboot comes back by itself, so a wake after one changes nothing"):
         machine.reboot()
         machine.wait_for_unit("multi-user.target")
