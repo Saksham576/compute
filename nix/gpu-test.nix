@@ -276,6 +276,19 @@ pkgs.testers.runNixOSTest {
           user(f"cancel {second_id}")
           wait(f"grep -qx cancelled {second}/result")
           worker.succeed(f"rm {free} {apps}")
+
+      with subtest("a job whose VRAM is taken before it starts never starts"):
+          # Submission checks the VRAM too, so it goes before the queue resumes.
+          user("pause")
+          big_id = user("submit --vram 256M --cpus 1 --memory 64M --no-checkpoint -- true")
+          big = f"{root}/{big_id}"
+          # 88 MiB remain beyond the 512 MiB reserve, short of 256 MiB.
+          worker.succeed(f"echo 600 > {free}")
+          user("resume")
+          wait(f"grep -q 'could not start: insufficient free VRAM at launch' {big}/log")
+          wait(f"grep -qx 'failed to start (insufficient free VRAM at launch)' {big}/result")
+          worker.fail(f"test -e {big}/started")
+          worker.succeed(f"rm {free}")
     ''}
   '';
 }
