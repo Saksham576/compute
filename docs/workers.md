@@ -87,7 +87,10 @@ idle hint, and other idle daemons can call logind's `SetIdleHint` or
 `SetLockedHint` on the session, for example with
 `busctl call org.freedesktop.login1 /org/freedesktop/login1/session/auto
 org.freedesktop.login1.Session SetIdleHint b true`. A session that
-reports neither keeps the worker awake.
+reports neither keeps the worker awake. logind takes these hints only
+from graphical sessions, and calls a text console idle only when
+`IdleAction` or `StopIdleSessionSec` is set in logind.conf, so a console
+login left open otherwise keeps the worker awake too.
 
 The return runs as the worker's account, which a polkit rule allows to
 suspend, hibernate and power off. It never overrides another user's
