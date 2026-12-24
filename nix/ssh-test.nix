@@ -377,6 +377,8 @@ pkgs.testers.runNixOSTest {
             f"su -l alice -c 'compute status' | grep -F '{remote}  assigned to worker2 (running: 1 of 2)'",
             timeout=30,
         )
+        refused = alice(f"compute checkpoint {remote} 2>&1; test $? -ne 0")
+        t.assertIn("expected a running checkpointable job", refused)
         alice(f"compute pause {remote}")
         worker2.wait_until_succeeds(f"test -e {queue}/{remote}/paused")
         alice(f"compute resume {remote}")
@@ -576,7 +578,7 @@ pkgs.testers.runNixOSTest {
         worker1.succeed(f"test ! -e {central}/{big}/held_since")
 
     with subtest("a remote wait or follower ends once its client goes"):
-        hold = "sh -c 'while ! test -e finish; do sleep 1; done'"
+        hold = "sh -c 'echo waiting; while ! test -e finish; do sleep 1; done; echo finished'"
         job = alice(f"compute submit --host worker2 --cpus 1 --memory 32M --no-checkpoint -- {hold}").strip()
         worker2.wait_until_succeeds(f"test -e {queue}/{job}/started", timeout=45)
         # A shared connection keeps the channel's files open in its master.
@@ -593,8 +595,18 @@ pkgs.testers.runNixOSTest {
                 # A follower on the scheduler also follows on the worker.
                 worker2.wait_until_fails(f"pgrep -f '[w]orker-control {job}'", timeout=15)
         alice(f"ssh {mux} -O exit worker1")
+        # The client's own follower prints the log until the job ends.
+        follower = alice(
+            f"(compute logs -f {job} > followed; echo $? > followed-status) > /dev/null 2>&1 & echo $!"
+        ).strip()
+        client.wait_until_succeeds("grep -qx waiting /home/alice/followed", timeout=30)
+        client.succeed(f"kill -0 {follower}")
         worker2.succeed(f"touch {queue}/{job}/work/finish")
         alice(f"compute wait {job}")
+        client.wait_until_succeeds("test -s /home/alice/followed-status", timeout=30)
+        t.assertEqual("0", client.succeed("cat /home/alice/followed-status").strip())
+        followed = client.succeed("cat /home/alice/followed").splitlines()
+        t.assertLess(followed.index("waiting"), followed.index("finished"), followed)
 
     with subtest("interrupted handoffs neither lose nor repeat a job"):
         keys = "/etc/ssh/authorized_keys.d/compute-worker"
@@ -694,6 +706,10 @@ pkgs.testers.runNixOSTest {
             "compute submit --interval 60 -- ${python} ${beats}"
         ).strip()
         worker2.wait_until_succeeds(f"test -s {queue}/{saved}/work/beats", timeout=60)
+        t.assertIn("checkpoint requested", alice(f"compute checkpoint {saved}"))
+        worker2.wait_until_succeeds(
+            f"grep -q 'manual checkpoint complete' {queue}/{saved}/log", timeout=60
+        )
         alice(f"compute pause {saved}")
         worker2.wait_until_succeeds(
             f"grep -q 'paused after a checkpoint' {queue}/{saved}/log", timeout=90
