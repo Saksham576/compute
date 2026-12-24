@@ -141,6 +141,29 @@ pkgs.testers.runNixOSTest {
         t.assertGreater(int(second["left"]), resumed)
         t.assertGreater(int(second["resumed"]), int(second["left"]))
 
+    with subtest("another user's blocking inhibitor holds the return until it ends"):
+        resumed = int(fields()["resumed"])
+        before = suspended()
+        machine.succeed(
+            "systemd-run --unit=hold systemd-inhibit --what=sleep --mode=block "
+            "${pkgs.coreutils}/bin/sleep infinity"
+        )
+        machine.wait_until_succeeds("systemd-inhibit --list --no-legend | grep -q block")
+        # Should the inhibitor fail to hold, the guest still wakes to fail the test.
+        alarm(20)
+        confirm(resumed - 5, resumed)
+        said("perhaps inhibited")
+        t.assertEqual(before, suspended())
+        # The return tries again a minute after the refusal.
+        alarm(90)
+        machine.systemctl("stop hold.service")
+        reconnect()
+        t.assertEqual(before + 1, suspended())
+        journal = machine.succeed("journalctl -b -u compute-return.service")
+        latest = journal[journal.rfind("compute woke this machine from suspend") :]
+        t.assertEqual(2, latest.count("Returning this machine with suspend"))
+        t.assertEqual(1, latest.count("perhaps inhibited"))
+
     with subtest("a reboot comes back by itself, so a wake after one changes nothing"):
         machine.reboot()
         machine.wait_for_unit("multi-user.target")
