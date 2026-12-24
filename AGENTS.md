@@ -209,8 +209,31 @@ Run the relevant checks before committing.
 cargo fmt --check
 cargo clippy --offline --all-targets -- -D warnings
 cargo test --offline
-nixfmt --check flake.nix nix/*.nix
+nixfmt --check flake.nix nix/*.nix tests/*.nix
 nix flake check
+```
+
+The flake check builds generated units and the package, whose build runs
+the cargo tests, then boots each nix/*-test.nix with KVM. Run one alone
+with `nix build -L .#checks.x86_64-linux.NAME`. nix/vm-test.nix puts the
+queue on Btrfs and covers path activation, planned stops, a failed
+snapshot, a forced crash and a planned reboot, with a job of two
+processes. nix/ssh-test.nix boots a client and two workers to cover
+staging, fetching and automatic selection over real SSH. It also
+transfers a signed client-only Nix package with an ephemeral test key.
+nix/criu-test.nix enables worker.criu.enable with Yama at 1 and covers
+CRIU jobs without a GPU: capabilities, stops, a crash, a reboot, pause,
+cancel and a tampered image. nix/local-test.nix runs tests/recovery.py
+and tests/nix.py as an unprivileged user in a guest whose queue takes the
+reflink backend. Nix may warn about the custom homeModules output.
+Evaluate Home Manager separately with the sibling dotfiles input.
+
+Every test must run in the flake check. A test that needs a live host
+is an optional extra, and a VM test covers the same behaviour. The two
+Python tests can also run on a development host against its own kernel,
+filesystem and Nix daemon:
+
+```sh
 nix build
 python3 tests/nix.py ./result/bin/compute
 python3 tests/recovery.py ./result/bin/compute
@@ -218,26 +241,13 @@ python3 tests/recovery.py ./result/bin/compute
 
 On a host that is itself a deployed worker, tests that drain a queue set
 COMPUTE_CAPACITY to an empty policy, or the host's monitor holds them.
-The last test needs a short reflink-capable path outside /tmp, by default
-~/.cache or COMPUTE_TEST_DIR, a compatible
-Python runtime and local DMTCP sockets. It simulates two interruptions in
-an isolated queue and a restore after a reboot, which needs unprivileged
-user namespaces. It then interrupts a shell with a Python child twice,
-and makes only the child's next image fail. nix develop turns off address
+recovery.py needs a short reflink-capable path outside /tmp, by default
+~/.cache or COMPUTE_TEST_DIR, a compatible Python runtime, local DMTCP
+sockets and unprivileged user namespaces. nix develop turns off address
 randomization, which crashes programs that a DMTCP job runs, so the test
-turns it back on. The flake check builds generated units and the package,
-then boots nix/vm-test.nix with KVM. That test puts the queue on Btrfs and
-covers path activation, planned stops, a failed snapshot,
-a forced crash and a planned reboot, with a job of two processes. Run it alone with
-`nix build -L .#checks.x86_64-linux.vm`. nix/ssh-test.nix boots a client
-and two workers to cover staging, fetching and automatic selection over
-real SSH. It also transfers a signed client-only Nix package with an
-ephemeral test key. tests/nix.py uses the live daemon and packaged binary
-to run all three Nix modes with DMTCP. nix/criu-test.nix enables worker.criu.enable with Yama at 1 and covers
-CRIU jobs without a GPU: capabilities, stops, a crash, a reboot, pause,
-cancel and a tampered image. Nix may warn about the custom
-homeModules output. Evaluate Home Manager separately with the
-sibling dotfiles input.
+turns it back on. Given an earlier build as a second argument, it
+interrupts a job under that build and restores it under the first, which
+only a live run can do. GPU hardware checks are extras too.
 
 ## Follow-up notes
 

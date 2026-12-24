@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,8 +13,10 @@ def run(*args):
 
 
 binary = Path(sys.argv[1]).resolve()
-pkgs = run("nix", "eval", "--impure", "--raw", "--expr",
-           "(builtins.getFlake (toString ./.)).inputs.nixpkgs.outPath")
+# An offline guest names the pinned nixpkgs, whose outputs it already holds.
+pkgs = os.environ.get("COMPUTE_TEST_NIXPKGS") or run(
+    "nix", "eval", "--impure", "--raw", "--expr",
+    "(builtins.getFlake (toString ./.)).inputs.nixpkgs.outPath")
 # Jobs cannot write to /tmp when the queue lives there, and DMTCP needs it.
 base = os.environ.get("COMPUTE_TEST_DIR") or os.path.expanduser("~/.cache")
 os.environ.pop("TMPDIR", None)
@@ -24,21 +27,15 @@ with tempfile.TemporaryDirectory(dir=base, prefix="compute-") as tmp:
     os.environ.update(COMPUTE_QUEUE_DIR=tmp, COMPUTE_CAPACITY="")
     project = root / "project"
     project.mkdir()
+    shutil.copy(Path(__file__).with_name("nix-project.nix"), project / "project.nix")
     (project / "flake.nix").write_text("""
     {
       inputs.nixpkgs.url = "path:SOURCE";
       outputs = { self, nixpkgs }:
-        let
-          pkgs = nixpkgs.legacyPackages.x86_64-linux;
-          demo = pkgs.writeShellScriptBin "compute-greeting" ''
-            echo "$1" > result
-          '';
+        let project = import ./project.nix nixpkgs.legacyPackages.x86_64-linux;
         in {
-          packages.x86_64-linux.demo = demo;
-          devShells.x86_64-linux.default = pkgs.mkShell {
-            packages = [ demo ];
-            shellHook = "export WORD=ready";
-          };
+          packages.x86_64-linux.demo = project.demo;
+          devShells.x86_64-linux.default = project.shell;
         };
     }
     """.replace("SOURCE", pkgs))

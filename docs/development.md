@@ -7,12 +7,12 @@ committing, run:
 cargo fmt --check
 cargo clippy --offline --all-targets -- -D warnings
 cargo test --offline
-nixfmt --check flake.nix nix/*.nix
+nixfmt --check flake.nix nix/*.nix tests/*.nix
 nix flake check
-nix build
-python3 tests/nix.py ./result/bin/compute
-python3 tests/recovery.py ./result/bin/compute
 ```
+
+The flake check covers every test. Tests on a live host or real GPU are
+optional extras.
 
 ## Layout
 
@@ -34,22 +34,36 @@ detail.
 
 ## Tests
 
-`cargo test` covers units and runs local queues in `tests/`. The Python
-tests use the packaged binary, the live Nix daemon and DMTCP, so run them
-with Python from `nix develop`. They keep their queues in `~/.cache`, or
-in `COMPUTE_TEST_DIR`, since jobs cannot write to `/tmp` when the queue
-lives there. On a host that is itself a worker, tests that drain a queue
-set `COMPUTE_CAPACITY` to an empty policy, or the host's monitor holds
-them.
+`cargo test` covers units and runs local queues in `tests/`. The package
+build runs it again in the Nix sandbox.
 
-- `tests/nix.py` runs a job in each of the three Nix modes.
+The Python tests drive the packaged binary with DMTCP. The `local` virtual
+machine test runs both as an ordinary user. You can also run them on a
+development host, against its own kernel, filesystem and Nix daemon:
+
+```sh
+nix build
+python3 tests/nix.py ./result/bin/compute
+python3 tests/recovery.py ./result/bin/compute
+```
+
+Use Python from `nix develop`. The tests keep their queues in
+`~/.cache`, or in `COMPUTE_TEST_DIR`, since jobs cannot write to `/tmp`
+when the queue lives there. On a host that is itself a worker, tests that
+drain a queue set `COMPUTE_CAPACITY` to an empty policy, or the host's
+monitor holds them.
+
+- `tests/nix.py` runs a checkpointed job in each of the three Nix modes,
+  building the project in `tests/nix-project.nix`.
 - `tests/recovery.py` needs a short, reflink-capable path outside `/tmp`
-  and unprivileged user namespaces. It interrupts a job twice in an
-  isolated queue, restores one after a simulated reboot and checks the
-  output. `nix develop` turns off address randomization, which crashes
-  programs that a DMTCP job runs, so the test turns it back on. Given a
-  second binary, it interrupts the job under that build and restores it
-  under the first.
+  and unprivileged user namespaces. In isolated queues, it interrupts
+  jobs repeatedly, restores one after a simulated reboot with its clocks
+  continued, and checks a job with a child process, a failed image, a
+  child's lost image and a memory hold that checkpoints only the chosen
+  job. `nix develop` turns off address randomization, which crashes
+  programs that a DMTCP job runs, so the test turns it back on. Given an
+  earlier build as a second argument, it interrupts a job under that
+  build and restores it under the first. Only a live run can do that.
 
 ## Virtual machine tests
 
@@ -63,6 +77,7 @@ NixOS virtual machines with KVM. Run one alone with
 | `criu` | CRIU jobs without a GPU: capabilities, stops, crashes, reboots, pause, cancel and tampered images |
 | `gpu` | The GPU queue with real CRIU and a test double for the CUDA driver, including automatic parking and recovery after a fresh boot |
 | `ssh` | A client, scheduler and two workers over real OpenSSH and rsync: staging, fetching, placement, lost connections and a signed Nix package |
+| `local` | The Python tests as an ordinary user, with a queue that takes the reflink backend and the pinned nixpkgs offline |
 | `module` | Module evaluation and generated configuration |
 
 ## GPU hardware

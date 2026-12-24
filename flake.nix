@@ -71,6 +71,10 @@
           module = self.nixosModules.default;
           package = self.packages.${system}.default;
         };
+        local = import ./nix/local-test.nix {
+          inherit pkgs nixpkgs;
+          package = self.packages.${system}.default;
+        };
       };
       packages.${system} = {
         default = pkgs.rustPlatform.buildRustPackage {
