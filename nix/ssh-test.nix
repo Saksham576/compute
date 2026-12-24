@@ -864,6 +864,16 @@ pkgs.testers.runNixOSTest {
         alice(f"compute fetch {named} collected")
         t.assertEqual("once", alice("cat collected/runs").strip())
         worker2.succeed(f"test -e {queue}/{held}/collected")
+        # A wake asked for by hand is noted the same way.
+        t.assertIn("Sent Wake-on-LAN packet for worker2", alice("compute wake worker2"))
+        worker1.succeed(
+            f"test -e {central}/woken/worker2",
+            "systemctl reset-failed compute-dispatch.service",
+            tick,
+            f"test ! -e {central}/woken/worker2",
+        )
+        client.fail("su -l alice -c 'compute wake nowhere'")
+        worker1.fail(f"test -e {central}/woken/nowhere")
 
     with subtest("unreachable workers are skipped and reported"):
         worker1.succeed("systemctl start compute-dispatch.timer")
