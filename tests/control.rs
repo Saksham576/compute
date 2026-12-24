@@ -319,6 +319,43 @@ fn management() {
 }
 
 #[test]
+fn inspect_says_whether_a_job_will_test_a_restore() {
+    let q = Queue::new("preflight");
+    let refused = q
+        .compute(&[
+            "submit",
+            "--preflight",
+            "1m",
+            "--no-checkpoint",
+            "--",
+            "true",
+        ])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        error.contains("--preflight tests a restore, so it needs checkpoints"),
+        "{error}"
+    );
+    for (args, state) in [
+        (&["--no-checkpoint"][..], "none"),
+        (&["--no-preflight", "--no-checkpoint"], "none"),
+        (&["--no-preflight"], "off"),
+        (&["--preflight", "5m", "--no-preflight"], "off"),
+        (&[], "pending"),
+        (&["--preflight", "1m"], "pending"),
+    ] {
+        let (id, _) = q.submit(&[args, &["--", "true"]].concat());
+        let info = String::from_utf8(q.run(&["inspect", "--json", &id]).stdout).unwrap();
+        assert!(
+            info.contains(&format!(r#""preflight":"{state}""#)),
+            "{args:?}: {info}"
+        );
+    }
+}
+
+#[test]
 fn help_lists_every_command_and_a_bad_call_shows_its_usage() {
     let compute = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_compute"))

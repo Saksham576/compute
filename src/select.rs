@@ -933,5 +933,18 @@ mod tests {
         let mut parked = worker(0, 0, 8, 0.0);
         parked.accel = "nvidia".into();
         assert!(!parked.unfit(&gpu).unwrap().lasting);
+        // A card with too little free VRAM may have more later.
+        let large = submit(&[
+            "--vram", "12G", "--cpus", "1", "--memory", "1G", "--", "true",
+        ]);
+        let mut card = worker(0, 0, 8, 0.0);
+        (card.accel, card.vram, card.criu) = ("nvidia".into(), Some(8 << 30), true);
+        let unfit = card.unfit(&large).unwrap();
+        assert_eq!(
+            (unfit.text.as_str(), unfit.lasting),
+            ("8.0 GiB VRAM free, needs 12.0 GiB", false)
+        );
+        card.vram = Some(16 << 30);
+        assert!(card.unfit(&large).is_none());
     }
 }
