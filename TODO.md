@@ -27,7 +27,7 @@ Checked items track implementation. Hardware validation is tracked separately.
 | Order | Next milestone | Where |
 |---:|---|---|
 | 1 | Run CUDA jobs through the deployed keeper on auseklis, then restore one after a real reboot | §8.6 |
-| 2 | Return a worker that compute woke to sleep, unless someone used it | §6 |
+| 2 | Verify a real return to sleep on auseklis after a wake | §6 |
 | 3 | Measure desktop and server responsiveness, then tune CPU and GPU responses | §8.4–§8.6 |
 | 4 | Avoid the second input transfer when a job runs on the submitting host | §5 |
 | 5 | Fall back to an older checkpoint when an intact image fails to restore | §7 |
@@ -302,7 +302,13 @@ on the original worker for reconciliation. The SSH VM tests both paths.
   hibernates, through a longer `HibernateDelaySec`, TPM2 unlocking or an
   SSH unlock in the initrd. Each weakens the disk encryption or the power
   saving, so this is the owner's choice.
-- [ ] Track who woke a machine. Only return it to sleep after remote work if compute woke it and nobody has started using it.
+- [x] Track who woke a machine. Only return it to sleep after remote work
+  if compute woke it and nobody has started using it. See
+  `worker.returnToSleep`, which repeats the operation the machine left
+  with and waits longer before deeper states.
+- [ ] Verify a real return to sleep on auseklis. Its desktop session must
+  first report idleness or locking to logind, which hypridle does not do
+  by default.
 - [x] Offer idle-only execution based on the local seat's logind idle hint.
 - [ ] Add overnight scheduling windows.
 

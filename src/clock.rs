@@ -47,6 +47,11 @@ pub const RECORD: &str = "clock";
 
 const CLOCKS: [(&str, c_int); 2] = [("monotonic", CLOCK_MONOTONIC), ("boottime", CLOCK_BOOTTIME)];
 
+/// CLOCK_MONOTONIC in microseconds, as logind reports its timestamps.
+pub fn monotonic_us() -> io::Result<u64> {
+    Ok((now(CLOCK_MONOTONIC)? / 1000) as u64)
+}
+
 fn now(clock: c_int) -> io::Result<i128> {
     let mut time = Timespec {
         tv_sec: 0,

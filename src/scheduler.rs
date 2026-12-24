@@ -679,6 +679,7 @@ pub fn tick() -> Result<()> {
             publish(&dir, "progress", e.to_string().as_bytes())?;
         }
     }
+    crate::wake::confirm();
     Ok(())
 }
 

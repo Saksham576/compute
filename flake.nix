@@ -71,6 +71,10 @@
           module = self.nixosModules.default;
           package = self.packages.${system}.default;
         };
+        power = import ./nix/power-test.nix {
+          inherit pkgs;
+          module = self.nixosModules.default;
+        };
         local = import ./nix/local-test.nix {
           inherit pkgs nixpkgs;
           package = self.packages.${system}.default;

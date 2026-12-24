@@ -250,7 +250,8 @@ Workers need services.compute.worker.automatic.enable.",
         usage: "compute wake WORKER",
         details: "\
 Ask the scheduler to wake WORKER now, using the wake target in its
-configuration.",
+configuration. A worker with returnToSleep goes back to the state it left
+once it has had no work for a while and nobody has used it.",
     },
     Page {
         name: "scheduler",

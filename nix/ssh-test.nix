@@ -107,6 +107,7 @@ pkgs.testers.runNixOSTest {
     };
     worker2 = pkgs.lib.recursiveUpdate worker {
       services.compute.worker.maxJobs = 2;
+      services.compute.worker.returnToSleep.enable = true;
       # Further jobs need room beside the guest's own activity.
       virtualisation.cores = 4;
       virtualisation.additionalPaths = [
@@ -842,8 +843,16 @@ pkgs.testers.runNixOSTest {
         worker1.succeed(tick, f"test ! -e {central}/{held}/assigned", f"test -e {central}/{held}/wake")
         worker1.succeed("journalctl -u compute-dispatch.service | grep -F 'Sent Wake-on-LAN packet for worker2'")
         t.assertIn("waiting for worker2", alice(f"compute status {named}"))
+        # The scheduler tells the worker about the wake once it answers.
+        worker1.succeed(f"test -e {central}/woken/worker2")
         worker2.succeed("systemctl start sshd.service")
-        worker1.succeed(tick, f"test -e {central}/{held}/assigned")
+        worker1.succeed(tick, f"test -e {central}/{held}/assigned", f"test ! -e {central}/woken/worker2")
+        # worker2 never slept, so it stays up.
+        worker2.wait_until_succeeds(
+            "journalctl -u compute-return.service | grep -qF 'No record of the state this machine left'",
+            timeout=30,
+        )
+        worker2.wait_until_fails(f"test -e {queue}/woken", timeout=30)
         worker2.succeed("systemctl stop sshd.service")
         worker1.succeed(tick, f"test ! -e {central}/{held}/result")
         worker1.fail(f"test -e {queue}/{held}/started")

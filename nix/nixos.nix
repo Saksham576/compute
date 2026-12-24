@@ -49,6 +49,8 @@ let
     };
   };
   quota = cfg.worker.storage.quota;
+  returning = hasQueue && cfg.worker.returnToSleep.enable;
+  powerDir = "/var/lib/compute-power";
   limited = hasQueue && quota != null;
   queueDir = "/var/lib/compute-queue";
   pressureDir = "/run/compute-pressure";
@@ -224,6 +226,29 @@ in
       private network namespace with only a loopback interface, so jobs can
       reach neither other hosts nor services listening on this one'';
     worker.enable = lib.mkEnableOption "the persistent worker queue";
+    worker.returnToSleep = {
+      enable = lib.mkEnableOption ''
+        returning this worker to the power state it left after compute wakes
+        it, once its queue has stayed idle for that state's cooldown and
+        nobody has logged in or become active. Local sessions must also be
+        idle or locked, so a desktop needs a session that reports either to
+        logind'';
+      sleep = mkOption {
+        type = types.ints.positive;
+        default = 600;
+        description = "Seconds without work before a return to suspend, suspend-then-hibernate or hybrid-sleep.";
+      };
+      hibernate = mkOption {
+        type = types.ints.positive;
+        default = 1800;
+        description = "Seconds without work before a return to hibernation.";
+      };
+      poweroff = mkOption {
+        type = types.ints.positive;
+        default = 3600;
+        description = "Seconds without work before powering off again.";
+      };
+    };
     worker.readablePaths = mkOption {
       type = types.listOf (types.strMatching "/.*");
       default = [ ];
@@ -275,6 +300,10 @@ in
         message = "Automatic resource management requires a queue user.";
       }
       {
+        assertion = !cfg.worker.returnToSleep.enable || hasQueue;
+        message = "worker.returnToSleep requires worker.enable.";
+      }
+      {
         assertion =
           !hasQueue
           || (
@@ -286,6 +315,12 @@ in
       }
     ];
     environment.etc = {
+      # systemd-sleep runs this as root around every sleep.
+      "systemd/system-sleep/compute" = lib.mkIf returning {
+        source = pkgs.writeShellScript "compute-sleep" ''
+          exec ${lib.getExe' cfg.package "compute"} power-record "$1" "$2"
+        '';
+      };
       "compute/capacity".text = ''
         qgroup=${if limited then quota.group else ""}
         diskBackend=${cfg.worker.storage.backend}
@@ -345,6 +380,25 @@ in
       cfg.package
     ]
     ++ lib.optional (hasQueue || cfg.scheduler.enable) pkgs.rsync;
+    # The worker's account may suspend, hibernate and power off, but never
+    # past an inhibitor. Jobs run without the system bus.
+    security.polkit = lib.mkIf returning {
+      enable = true;
+      extraConfig = ''
+        polkit.addRule(function (action, subject) {
+          if (subject.user == ${builtins.toJSON queueUser} && [
+            "org.freedesktop.login1.suspend",
+            "org.freedesktop.login1.suspend-multiple-sessions",
+            "org.freedesktop.login1.hibernate",
+            "org.freedesktop.login1.hibernate-multiple-sessions",
+            "org.freedesktop.login1.power-off",
+            "org.freedesktop.login1.power-off-multiple-sessions"
+          ].indexOf(action.id) >= 0) {
+            return polkit.Result.YES;
+          }
+        });
+      '';
+    };
     systemd.slices.compute.sliceConfig = {
       CPUWeight = "idle";
       IOWeight = 1;
@@ -359,9 +413,18 @@ in
         "d ${rootDir} 0755 root root -"
       ]
       ++ map (name: "d ${rootDir}/${name} 0755 root root -") slots
+      ++ lib.optional returning "d ${powerDir} 0755 root root -"
     );
     systemd.paths = lib.mkIf hasQueue (
-      lib.genAttrs slots (
+      lib.optionalAttrs returning {
+        # The scheduler confirms each wake it caused.
+        compute-return = {
+          wantedBy = [ "multi-user.target" ];
+          after = [ "systemd-tmpfiles-setup.service" ];
+          pathConfig.PathExists = "${queueDir}/woken";
+        };
+      }
+      // lib.genAttrs slots (
         name:
         {
           wantedBy = [ "multi-user.target" ];
@@ -414,6 +477,48 @@ in
         };
       }
       // lib.optionalAttrs hasQueue { compute-reclaim = reclaim queueUser queueDir "queue"; }
+      // lib.optionalAttrs returning {
+        # Records whether the machine powers off or restarts.
+        compute-power-record = {
+          description = "Record how compute's worker shuts down";
+          wantedBy = [ "multi-user.target" ];
+          after = [ "systemd-tmpfiles-setup.service" ];
+          unitConfig.RequiresMountsFor = powerDir;
+          path = [ config.systemd.package ];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+            ExecStart = "${pkgs.coreutils}/bin/true";
+            ExecStop = "${lib.getExe' cfg.package "compute"} power-record stop";
+          };
+        };
+        compute-return = {
+          description = "Return a worker that compute woke to its earlier power state";
+          path = [ config.systemd.package ];
+          environment = {
+            COMPUTE_RETURN_AFTER =
+              with cfg.worker.returnToSleep;
+              "sleep=${toString sleep} hibernate=${toString hibernate} poweroff=${toString poweroff}";
+            # Sessions of compute's own accounts are work, not use.
+            COMPUTE_ACCOUNTS = lib.concatStringsSep " " (
+              lib.optional cfg.worker.createUser queueUser
+              ++ lib.optional cfg.scheduler.enable "compute-scheduler"
+            );
+          };
+          serviceConfig = {
+            User = queueUser;
+            ExecStart = "${lib.getExe' cfg.package "compute"} power-return";
+            # A failure must not start it again at once.
+            ExecStopPost = "${pkgs.coreutils}/bin/rm -f ${queueDir}/woken";
+            ProtectSystem = "strict";
+            ReadWritePaths = [ queueDir ];
+            ProtectHome = true;
+            PrivateTmp = true;
+            PrivateNetwork = true;
+            NoNewPrivileges = true;
+          };
+        };
+      }
       // lib.optionalAttrs cfg.scheduler.enable {
         compute-scheduler-reclaim = reclaim "compute-scheduler" "/var/lib/compute-scheduler" "scheduler";
       }

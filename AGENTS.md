@@ -185,6 +185,17 @@ practical and ordinary commands such as `compute status` over SSH.
   and keeps it owned by compute-scheduler with mode 0400. Its chown follows
   symlinks, so it refuses directories that anyone but root can change.
 
+- src/power.rs returns a worker that compute woke to the state it left.
+  A systemd-sleep hook and a shutdown unit record that state as root in
+  /var/lib/compute-power, with suspend-then-hibernate's phase. src/wake.rs
+  notes each packet on the scheduler and confirms the wake to the worker
+  once it answers, which starts compute-return.service as the queue's
+  user. It returns only after a wake that compute caused, once the queue
+  has been idle for that state's cooldown, and never after anyone logs
+  in, becomes active or unlocks. A polkit rule lets that account sleep and
+  power off, but not past another user's blocking inhibitor. Pass no
+  --check-inhibitors, since systemctl's own check refuses whenever anyone
+  else is logged in.
 - src/pressure.rs samples demand, handles persistent mode overrides and
   writes an atomic state file in /run/compute-pressure. The worker reads
   it to adjust workload cpu.max and distinguish full holds from GPU-only
@@ -223,7 +234,9 @@ staging, fetching and automatic selection over real SSH. It also
 transfers a signed client-only Nix package with an ephemeral test key.
 nix/criu-test.nix enables worker.criu.enable with Yama at 1 and covers
 CRIU jobs without a GPU: capabilities, stops, a crash, a reboot, pause,
-cancel and a tampered image. nix/local-test.nix runs tests/recovery.py
+cancel and a tampered image. nix/power-test.nix powers off and suspends
+a guest that compute woke, with an RTC alarm to wake it again, and checks
+that a login keeps it up. nix/local-test.nix runs tests/recovery.py
 and tests/nix.py as an unprivileged user in a guest whose queue takes the
 reflink backend. Nix may warn about the custom homeModules output.
 Evaluate Home Manager separately with the sibling dotfiles input.

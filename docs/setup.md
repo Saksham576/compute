@@ -109,12 +109,13 @@ client can disconnect.
 ## Persistent state
 
 On machines with an ephemeral root, persist these directories, each with
-mode 0700 and the given owner and group:
+mode 0700 unless shown, and the given owner and group:
 
 | Role | Directory | Account |
 |---|---|---|
 | Scheduler | /var/lib/compute-scheduler | compute-scheduler |
 | Worker | /var/lib/compute-queue | compute-worker |
+| Worker that returns to sleep | /var/lib/compute-power, mode 0755 | root |
 
 A machine with both roles needs both. The worker cannot read the dispatch
 key or the scheduler's state. The scheduler keeps submitted inputs and
@@ -141,6 +142,8 @@ described in [managing workers](workers.md#automatic-resource-management).
 | `worker.storage.backend` | `"auto"` | `"btrfs"`, `"reflink"` or `"copy"` for job trees |
 | `worker.storage.quota` | null | Limit for an existing Btrfs quota group |
 | `worker.retention` | null | Remove finished jobs older than this, such as `"30d"` |
+| `worker.returnToSleep.enable` | false | [Return a worker that compute woke](workers.md#returning-to-sleep) to the state it left |
+| `worker.returnToSleep.sleep`, `.hibernate`, `.poweroff` | 600, 1800, 3600 | Seconds without work before each return |
 | `worker.automatic.*` | | The [resource monitor](workers.md#automatic-resource-management) |
 | `memoryHigh`, `memoryMax` | 40%, 50% (80%, 90% with the monitor) | Limits shared by all jobs in compute.slice |
 | `storage.reserveMiB` | null (5%, 64 MiB to 8 GiB) | Free space to keep on each filesystem compute writes |

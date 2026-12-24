@@ -97,6 +97,7 @@ pub fn serve(role: &str) -> Result<()> {
                 "queue-ack",
                 "queue-reuse",
                 "queue-keep",
+                "queue-woken",
                 "worker-control",
                 "worker",
             ],

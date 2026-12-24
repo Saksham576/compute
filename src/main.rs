@@ -13,6 +13,7 @@ mod jobs;
 mod keeper;
 mod landlock;
 mod nix;
+mod power;
 mod pressure;
 mod queue;
 mod reclaim;
@@ -132,6 +133,21 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
     }
     if first == "checkpoint-active" {
         shutdown::checkpoint()?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if first == "power-record" {
+        let args: Vec<String> = args
+            .map(|arg| arg.into_string().map_err(|_| INVALID))
+            .collect::<Result<_, _>>()?;
+        power::record(&args)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if first == "power-return" {
+        power::serve()?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if first == "queue-woken" {
+        power::confirm(&word(&mut args)?, &word(&mut args)?)?;
         return Ok(ExitCode::SUCCESS);
     }
     if first == "monitor-pressure" {

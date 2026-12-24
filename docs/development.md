@@ -77,6 +77,7 @@ NixOS virtual machines with KVM. Run one alone with
 | `criu` | CRIU jobs without a GPU: capabilities, stops, crashes, reboots, pause, cancel and tampered images |
 | `gpu` | The GPU queue with real CRIU and a test double for the CUDA driver, including automatic parking and recovery after a fresh boot |
 | `ssh` | A client, scheduler and two workers over real OpenSSH and rsync: staging, fetching, placement, lost connections and a signed Nix package |
+| `power` | Returning a worker that compute woke to power-off or suspension, with a job, a login and an RTC alarm |
 | `local` | The Python tests as an ordinary user, with a queue that takes the reflink backend and the pinned nixpkgs offline |
 | `module` | Module evaluation and generated configuration |
 

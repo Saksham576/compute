@@ -55,6 +55,48 @@ when no worker can start it, at most once every five minutes per job. A
 worker that wakes from hibernation or power-off with an encrypted disk
 waits for its passphrase, and the job waits with it.
 
+### Returning to sleep
+
+With `worker.returnToSleep.enable`, a worker that compute woke goes back
+to the state it left once it has nothing more to do:
+
+| It left with | It returns with | After this long without work |
+|---|---|---|
+| `suspend`, `hybrid-sleep` | the same | `returnToSleep.sleep`, 10 minutes |
+| `suspend-then-hibernate`, still suspended | `suspend-then-hibernate`, which starts its delay afresh | `returnToSleep.sleep` |
+| `hibernate`, or `suspend-then-hibernate` after it hibernated | `hibernate` | `returnToSleep.hibernate`, 30 minutes |
+| `poweroff` | `poweroff` | `returnToSleep.poweroff`, 1 hour |
+
+The cooldown starts once no job runs or waits and the scheduler has
+collected every result, and starts again with any new work, so a
+following submission finds the worker awake. A longer cooldown for deeper
+states keeps a busy fleet from cycling power.
+
+A systemd-sleep hook records each sleep, including which step of
+`suspend-then-hibernate` was under way, and a unit records whether each
+shutdown powers off or restarts. The scheduler notes when it sends
+packets, and tells the worker once it answers. The worker returns only
+if it came back within ten minutes of those packets, so a wake by a
+timer, a key press or a restart is never undone.
+
+The worker also stays up for good, until it next sleeps, once anyone
+logs in after the wake, a session becomes active, or a locked session is
+unlocked. Until it returns, every local session must report itself idle
+or locked to logind. Desktops differ here: swayidle's `idlehint` sets the
+idle hint, and other idle daemons can call logind's `SetIdleHint` or
+`SetLockedHint` on the session, for example with
+`busctl call org.freedesktop.login1 /org/freedesktop/login1/session/auto
+org.freedesktop.login1.Session SetIdleHint b true`. A session that
+reports neither keeps the worker awake.
+
+The return runs as the worker's account, which a polkit rule allows to
+suspend, hibernate and power off. It never overrides another user's
+blocking inhibitor, and retries a minute later. Jobs cannot reach the
+system bus. On a machine with an ephemeral root, persist
+`/var/lib/compute-power` too, as described in
+[setup](setup.md#persistent-state), or a worker that compute woke from
+power-off stays up.
+
 ## Automatic resource management
 
 The monitor keeps compute out of the way of everything else on a worker.
