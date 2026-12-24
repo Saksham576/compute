@@ -436,6 +436,11 @@ fn queue_busy(root: &Path) -> Result<Option<String>> {
     {
         return Ok(Some(format!("{unit} is running")));
     }
+    unfinished(root)
+}
+
+/// Why the queue in ROOT still has work, if it does.
+fn unfinished(root: &Path) -> Result<Option<String>> {
     if fs::read_dir(root.join("pending"))?.next().is_some() {
         return Ok(Some("jobs are queued".into()));
     }
@@ -560,6 +565,29 @@ mod tests {
             resumed: Some(200),
             resumed_mono: Some(5),
         }
+    }
+
+    #[test]
+    fn queued_jobs_and_uncollected_results_are_work() {
+        let root = std::env::temp_dir().join(format!("compute-unfinished-{}", std::process::id()));
+        let job = root.join("q-00000000000000000001");
+        fs::create_dir_all(root.join("pending")).unwrap();
+        fs::create_dir_all(&job).unwrap();
+        assert_eq!(unfinished(&root).unwrap(), None);
+        std::os::unix::fs::symlink(&job, root.join("pending/q-00000000000000000001")).unwrap();
+        assert_eq!(unfinished(&root).unwrap().unwrap(), "jobs are queued");
+        fs::remove_file(root.join("pending/q-00000000000000000001")).unwrap();
+        // A local job's result needs no collection.
+        fs::write(job.join("result"), "completed").unwrap();
+        assert_eq!(unfinished(&root).unwrap(), None);
+        fs::write(job.join("delivery"), "").unwrap();
+        assert_eq!(
+            unfinished(&root).unwrap().unwrap(),
+            "q-00000000000000000001 awaits collection"
+        );
+        fs::write(job.join("collected"), "").unwrap();
+        assert_eq!(unfinished(&root).unwrap(), None);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
