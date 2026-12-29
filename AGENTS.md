@@ -192,7 +192,8 @@ practical and ordinary commands such as `compute status` over SSH.
   once it answers, which starts compute-return.service as the queue's
   user. It returns only after a wake that compute caused, once the queue
   has been idle for that state's cooldown, and never after anyone logs
-  in, becomes active or unlocks. A polkit rule lets that account sleep and
+  in, unlocks or uses an unlocked session. Activity at a lock screen only
+  restarts the cooldown. A polkit rule lets that account sleep and
   power off, but not past another user's blocking inhibitor. Pass no
   --check-inhibitors, since systemctl's own check refuses whenever anyone
   else is logged in.

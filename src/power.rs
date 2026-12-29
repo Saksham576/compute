@@ -373,7 +373,13 @@ impl Watch {
             && !self.accounts.contains(&session.user)
     }
 
+    /// Whether someone has touched a session since the wake.
+    fn active(&self, session: &Session) -> bool {
+        !session.idle && session.idle_since > self.since
+    }
+
     /// Why someone has used the machine since the wake, if they have.
+    /// Activity at a lock screen is not use until it unlocks the session.
     pub fn used(&mut self, sessions: &[Session]) -> Option<String> {
         for session in sessions {
             if !self.person(session) {
@@ -383,7 +389,7 @@ impl Watch {
             if !self.baseline.contains(&session.id) || session.created > self.since {
                 return Some(format!("{user} logged in"));
             }
-            if !session.idle && session.idle_since > self.since {
+            if self.active(session) && !session.locked {
                 return Some(format!("{user} became active"));
             }
             if session.locked {
@@ -396,7 +402,9 @@ impl Watch {
     }
 
     /// Why the machine must stay up now, if it must: a session that is
-    /// neither idle nor locked, or one of compute's own connections.
+    /// neither idle nor locked, someone at a lock screen, or one of
+    /// compute's own connections. A desktop that reports only its lock
+    /// never becomes idle, so a lock without activity holds nothing.
     pub fn busy(&self, sessions: &[Session]) -> Option<String> {
         sessions.iter().find_map(|session| {
             if session.closing || !session.class.starts_with("user") {
@@ -408,6 +416,8 @@ impl Watch {
                     "{}'s session is neither idle nor locked",
                     session.user
                 ))
+            } else if self.active(session) {
+                Some(format!("{} is at the lock screen", session.user))
             } else {
                 None
             }
@@ -769,8 +779,45 @@ mod tests {
             watch.used(&[unlocked]).unwrap(),
             "alice unlocked their session"
         );
-        // A session created before the wake but after the baseline was
-        // taken also counts.
+    }
+
+    #[test]
+    fn activity_at_a_lock_screen_only_holds_the_machine_up() {
+        let locked = Session {
+            locked: true,
+            ..session("3", "alice")
+        };
+        let mut watch = Watch::new(100, std::slice::from_ref(&locked), Vec::new());
+        assert_eq!(watch.busy(std::slice::from_ref(&locked)), None);
+        let touched = Session {
+            idle: false,
+            idle_since: 150,
+            ..locked
+        };
+        assert_eq!(watch.used(std::slice::from_ref(&touched)), None);
+        assert_eq!(
+            watch.busy(std::slice::from_ref(&touched)).unwrap(),
+            "alice is at the lock screen"
+        );
+        let left = Session {
+            idle: true,
+            idle_since: 200,
+            locked: true,
+            ..session("3", "alice")
+        };
+        assert_eq!(watch.used(std::slice::from_ref(&left)), None);
+        assert_eq!(watch.busy(&[left]), None);
+        let unlocked = Session {
+            locked: false,
+            ..touched
+        };
+        assert!(watch.used(&[unlocked]).is_some());
+    }
+
+    #[test]
+    fn a_session_opened_after_the_wake_counts_as_use() {
+        // The scheduler's note can come after someone has logged in, so
+        // the baseline may already hold their session.
         let mut late = Watch::new(100, &[session("6", "carol")], Vec::new());
         let early = Session {
             created: 150,

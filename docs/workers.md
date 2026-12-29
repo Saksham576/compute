@@ -80,11 +80,12 @@ if it came back within ten minutes of those packets, so a wake by a
 timer, a key press or a restart is never undone.
 
 The worker also stays up for good, until it next sleeps, once anyone
-logs in after the wake, a session becomes active, or a locked session is
-unlocked. Until it returns, every local session must report itself idle
-or locked to logind. Desktops differ here: swayidle's `idlehint` sets the
-idle hint, and other idle daemons can call logind's `SetIdleHint` or
-`SetLockedHint` on the session, for example with
+logs in after the wake, an unlocked session becomes active, or a locked
+session is unlocked. Activity at a lock screen only holds the cooldown
+until the session is idle again. Until it returns, every local session
+must report itself idle or locked to logind. Desktops differ here:
+swayidle's `idlehint` sets the idle hint, and other idle daemons can call
+logind's `SetIdleHint` or `SetLockedHint` on the session, for example with
 `busctl call org.freedesktop.login1 /org/freedesktop/login1/session/auto
 org.freedesktop.login1.Session SetIdleHint b true`. A session that
 reports neither keeps the worker awake. logind takes these hints only

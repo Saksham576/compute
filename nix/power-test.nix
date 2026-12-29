@@ -193,8 +193,16 @@ pkgs.testers.runNixOSTest {
         resumed = int(fields()["resumed"])
         confirm(resumed - 5, resumed)
         said("Staying up: alice's session is neither idle nor locked")
+        # Someone at the lock screen holds the return past its cooldown,
+        # until they leave. The alarm wakes a guest that sleeps anyway.
         alarm(30)
+        hint("Idle", "true")
         hint("Locked", "true")
+        hint("Idle", "false")
+        said("Staying up: alice is at the lock screen")
+        machine.sleep(8)
+        t.assertEqual(before + 1, suspended())
+        alarm(30)
         hint("Idle", "true")
         reconnect()
         t.assertEqual(before + 2, suspended())
