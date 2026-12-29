@@ -649,7 +649,8 @@ fn pause_wanted(root: &Path, dir: &Path) -> bool {
 #[derive(Debug)]
 pub struct Candidate {
     pub id: String,
-    /// Its measured memory, or what it requested before a measurement.
+    /// The memory it holds, or what it requested before a measurement. The
+    /// shortfall already counts its page cache as free.
     pub memory: u64,
     pub rank: u8,
     /// Whether pausing it frees its memory through a checkpoint.
@@ -709,7 +710,9 @@ fn choose_victims(root: &Path, shortfall: u64) -> Result<()> {
             continue;
         }
         let job = decode(&read_job_file(&dir.join("command"))?)?;
-        let measured = crate::jobs::read(&dir, "memory_bytes").parse().unwrap_or(0);
+        let measured = crate::jobs::read(&dir, crate::jobs::HELD)
+            .parse()
+            .unwrap_or(0);
         let mark = fs::read(dir.join(EVICT)).ok();
         jobs.push(Candidate {
             memory: if measured > 0 {

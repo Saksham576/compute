@@ -111,9 +111,11 @@ All client jobs go through one scheduler.
   GPU slot has a separate service. The pending lock protects assignment,
   and job directory locks track running jobs. GPU jobs require --gpu and
   reserve device zero exclusively among queued jobs.
-- src/jobs.rs owns job controls, metrics and retention. Automatic retries
-  reuse the working tree. tests/control.rs covers local scheduling and
-  controls.
+- src/jobs.rs owns job controls, metrics and retention. `held_bytes` leaves
+  out the page cache that `memory_bytes` counts, as admission does. Use it
+  wherever memory is compared with what the host has available. Automatic
+  retries reuse the working tree. tests/control.rs covers local scheduling
+  and controls.
 - src/storage.rs budgets disk for requests, images and transfers.
   src/reclaim.rs removes abandoned uploads, kept inputs and unused offers,
   and under pressure the copies of jobs whose results are collected.

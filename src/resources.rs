@@ -129,6 +129,12 @@ fn oom_cause(events: &str, limit: u64) -> Option<Oom> {
 }
 
 impl Budget {
+    /// Memory that the job itself holds, without the page cache of the files
+    /// it reads and writes.
+    pub fn held(&self) -> u64 {
+        fs::read_to_string(self.path.join("memory.stat")).map_or(0, |stat| unreclaimable(&stat))
+    }
+
     /// Freeze or thaw every process of the job. Freezing returns once the
     /// kernel reports the whole group frozen.
     pub fn freeze(&self, frozen: bool) -> io::Result<()> {

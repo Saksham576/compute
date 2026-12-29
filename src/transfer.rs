@@ -383,6 +383,7 @@ pub fn collect(host: &str, id: &str, dir: &Path) -> Result<()> {
             "--include=runtime_ms",
             "--include=cpu_us",
             "--include=peak_bytes",
+            "--include=peak_held_bytes",
             "--include=restores",
             "--include=retries",
             "--include=signal",

@@ -96,8 +96,9 @@ what each eligible worker still lacks.",
         usage: "compute inspect ID [--json]",
         details: "\
 Show the job's command, resources, placement, timing, disk and checkpoint
-use, restore attempts and CPU and memory statistics. --json prints one
-record for scripts.",
+use, restore attempts and CPU and memory statistics. peak_held_bytes is the
+most memory the job needed, for choosing --memory, while peak_bytes also
+counts its files' page cache. --json prints one record for scripts.",
     },
     Page {
         name: "logs",

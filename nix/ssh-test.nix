@@ -345,7 +345,9 @@ pkgs.testers.runNixOSTest {
         worker1.succeed(f"grep -qx half {central}/{job}/snapshot/partial")
         worker2.succeed(f"test ! -e {queue}/.snapshot-{job}")
         worker2.succeed(f"touch {queue}/{job}/work/finish")
-        alice(f"compute wait {job}")
+        # The worker's measurements reach the scheduler with the result.
+        record = json.loads(alice(f"compute wait --json {job}"))
+        t.assertGreater(record["peak_held_bytes"], 0)
         worker1.succeed(f"test ! -e {central}/{job}/snapshot")
         alice(f"compute fetch --snapshot {job} late")
         t.assertEqual(alice("cat late/partial"), "whole\n")

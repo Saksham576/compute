@@ -23,10 +23,16 @@ their thread counts or need flags of their own. No request changes a
 job's idle CPU priority.
 
 `--memory` is enforced with a cgroup v2 `memory.max` inside the limit
-shared by all of compute. Leave room for checkpoint helpers and file
+shared by all of compute. Leave room for checkpoint helpers and some file
 cache. A job that exceeds its limit is killed at once, without swapping
 first. `wait` then returns 137 and the result reads
 `failed (out of memory at the 16 GiB limit)`.
+
+To choose a size, run the job once and read `peak_held_bytes` from
+`compute inspect`, then add some headroom. The job's `peak_bytes` says
+little about what it needs. It includes the page cache of files the job
+reads and writes, which grows up to the limit and is given back when
+something else needs the memory.
 
 ## Running jobs side by side
 

@@ -99,6 +99,7 @@ compute nodes
   at a time, so each one's pressure shows before the next starts.
 - [ ] Later, size jobs that omit `--cpus` or `--memory` from measured use
   instead of running them alone, so that a small job does not block others.
+  `peak_held_bytes` now records what a finished job needed.
 - [x] Explain why a job is waiting, including which request each worker
   cannot satisfy and whether the constraint is temporary.
 - [x] Rank eligible workers by resource fit as well as queue length and load.
@@ -167,6 +168,11 @@ compute clean --older-than 30d
 - [x] Wait for completion and propagate the exit status.
 - [x] Stream logs live and expose JSON output for scripting.
 - [x] Inspect runtime, CPU time, memory, peak memory, checkpoint age and size, restore count and transfer sizes.
+- [x] Report the memory a job holds apart from its page cache, for choosing
+  `--memory`. The peak that inspect showed was the kernel's, which counts
+  the cache: jobs that wrote large files all peaked at exactly their limit.
+  The choice of jobs to evict under memory pressure counted the cache too,
+  though the host already counts that memory as available.
 - [x] Support job names, descriptions and time limits.
 - [x] Pause and resume individual jobs alongside queue-wide controls.
 - [x] Trigger a manual checkpoint.
@@ -517,8 +523,8 @@ including when both roles share a filesystem.
 
 - [x] Stop new admissions first. Estimate the shortfall and checkpoint
   only enough jobs to cover it, by priority, checkpoint support and size.
-- [ ] Also weigh reclaimable memory, age, checkpoint cost and available
-  storage when choosing.
+- [x] Leave reclaimable page cache out of a job's size when choosing.
+- [ ] Also weigh age, checkpoint cost and available storage when choosing.
 - [x] Confirm memory was released before choosing more jobs, and respect
   manual holds. Admissions resume only after the cooldown.
 - [x] Suspend jobs that cannot checkpoint only when checkpoints cannot

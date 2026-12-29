@@ -127,15 +127,18 @@ time and start another, since a finished job is reported again.
 
 `compute inspect ID` reports the job's working-tree size (inputs
 included), checkpoint size and age, restore attempts, running time and
-CPU and memory use. Measurements are sampled and may lag.
-`compute wait --json` prints the same record when the job ends, so
-scripts keep it after cleaning. For scripts, the JSON also has:
+CPU and memory use. Measurements are sampled every second or so, so they
+may lag or miss a brief peak. `compute wait --json` prints the same record
+when the job ends, so scripts keep it after cleaning. For scripts, the
+JSON also has:
 
 | Field | Meaning |
 |---|---|
 | `state` | `waiting` or `assigned` on the scheduler, then `queued`, `running`, `retrying` between automatic retries, `paused`, `waiting_for_disk` or `cancelling`. Finally `completed`, `failed`, `failed_to_start`, `timed_out`, `interrupted`, `cancelled` or `dependency_failed` |
 | `exit_code`, `signal` | The command's exit status and any signal that ended it, or null |
 | `oom` | `{"scope":"limit","limit_bytes":N}` or `{"scope":"host"}` after an out-of-memory kill, or null |
+| `memory_bytes`, `peak_bytes` | The job's memory now and at its peak, including the page cache of its files, which can fill its limit |
+| `held_bytes`, `peak_held_bytes` | The same without page cache, for [choosing `--memory`](resources.md#requests), or null if not measured |
 | `started`, `host` | Whether the job ever started, and the worker it was assigned to |
 | `submitted_at`, `started_at`, `finished_at` | Unix times in seconds, or null |
 | `start_error` | Why compute last failed to start the job, or null |

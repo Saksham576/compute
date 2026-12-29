@@ -155,7 +155,11 @@ fn number(dir: &Path, name: &str) -> u64 {
     read(dir, name).trim().parse().unwrap_or(0)
 }
 fn put(dir: &Path, key: &str, val: u64) {
-    let _ = publish(dir, key, val.to_string().as_bytes());
+    let val = val.to_string();
+    // Publishing syncs the disk, and peaks seldom change.
+    if read(dir, key) != val {
+        let _ = publish(dir, key, val.as_bytes());
+    }
 }
 
 pub fn size(path: &Path) -> u64 {
@@ -175,6 +179,10 @@ pub fn size(path: &Path) -> u64 {
         .map(|entry| size(&entry.path()))
         .fold(0, u64::saturating_add)
 }
+
+/// The memory a running job holds, without page cache. The kernel lets that
+/// cache grow up to the job's limit and takes it back when others need it.
+pub const HELD: &str = "held_bytes";
 
 pub struct Usage<'a> {
     dir: &'a Path,
@@ -234,6 +242,14 @@ impl<'a> Usage<'a> {
                     "peak_bytes",
                     number(&g.path, "memory.peak").max(number(self.dir, "peak_bytes")),
                 );
+                // The kernel keeps no peak of this, so a sample can miss one.
+                let held = g.held();
+                put(self.dir, HELD, held);
+                put(
+                    self.dir,
+                    "peak_held_bytes",
+                    held.max(number(self.dir, "peak_held_bytes")),
+                );
                 if self.gpu.is_some_and(|next| !force && ms >= next) {
                     self.gpu = Some(ms + 2000);
                     self.sample_gpu();
@@ -268,6 +284,7 @@ impl Drop for Usage<'_> {
     fn drop(&mut self) {
         self.tick(true);
         put(self.dir, "memory_bytes", 0);
+        put(self.dir, HELD, 0);
     }
 }
 
@@ -611,6 +628,10 @@ pub fn inspect(id: &str, json: bool) -> Result<()> {
         "retries",
     ] {
         fields.push((key, number(&d, key).to_string()));
+    }
+    // Workers measure these only for jobs in a cgroup of their own.
+    for key in [HELD, "peak_held_bytes"] {
+        fields.push((key, json_number(&d, key)));
     }
     let waiting: Vec<_> = waiting(&d)
         .iter()

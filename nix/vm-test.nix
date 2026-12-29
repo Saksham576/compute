@@ -81,6 +81,15 @@ let
             print(i, file=out)
         time.sleep(0.5)
   '';
+  # Holds 40 MiB while the page cache of its file takes 60 MiB more.
+  holder = pkgs.writeText "holder.py" ''
+    import time
+    held = bytearray(b"x") * (40 << 20)
+    with open("file", "wb") as out:
+        for _ in range(60):
+            out.write(bytes(1 << 20))
+    time.sleep(4)
+  '';
   probe = pkgs.writeText "probe.py" ''
     import os, socket, sys
     print("interfaces", *sorted(name for _, name in socket.if_nameindex()))
@@ -200,6 +209,8 @@ pkgs.testers.runNixOSTest {
   };
 
   testScript = ''
+    import json
+
     queue = "/var/lib/compute-queue"
     release = f"{queue}/release"
 
@@ -455,6 +466,16 @@ pkgs.testers.runNixOSTest {
         ])
         worker.succeed(f"grep -qx cached {queue}/{probed}/home/.cache/probe/entry")
         worker.succeed(f"test ! -e {queue}/mode")
+
+    with subtest("a job's memory is reported with and without its page cache"):
+        holding = as_tester("compute worker submit --memory 256M --no-checkpoint -- ${python} ${holder}").strip()
+        worker.wait_until_succeeds(f"grep -qx completed {queue}/{holding}/result", timeout=60)
+        record = json.loads(as_tester(f"compute worker inspect {holding} --json"))
+        t.assertGreaterEqual(record["peak_bytes"], 100 << 20)
+        t.assertGreaterEqual(record["peak_held_bytes"], 40 << 20)
+        t.assertLess(record["peak_held_bytes"], 60 << 20)
+        t.assertEqual(record["held_bytes"], 0)
+        as_tester(f"compute worker clean {holding}")
 
     with subtest("a checkpointed job cannot write its records"):
         probed = as_tester(f"compute worker submit -- ${python} ${probe} {queue}").strip()
