@@ -55,15 +55,14 @@ for example because a file that the job had open in `/tmp` is gone. A job
 that runs again after a restore and then fails has failed by itself, so
 it does not go back to an older checkpoint.
 
-A DMTCP restore can also hang, on an image that was cut short before it
-was compressed. If DMTCP reads nothing more of an image for five minutes
-of running time, compute ends the restore and falls back in the same way,
-or fails the job if no older checkpoint is left. A slow restore, or one on
-a throttled worker, still reads, so it has as long as it needs.
-
-compute does not notice a restore that hangs in other ways: after DMTCP
-has read every image, under CRIU, or for a job submitted before compute
-counted restored processes. Cancel such a job.
+A restore can also hang, for example on a DMTCP image that was cut short
+before it was compressed. If DMTCP or CRIU makes no progress for five
+minutes of running time, compute ends the restore and falls back in the
+same way, or fails the job if no older checkpoint is left. Progress means
+reading an image or, with DMTCP, bringing back another process. A slow
+restore, or one on a throttled worker, still reads, so it has as long as
+it needs. compute cannot tell this for a DMTCP job submitted before it
+counted restored processes, so cancel such a job if its restore hangs.
 
 Each checkpoint also records the kernel, NVIDIA driver, CPU features and
 compute build that wrote it. A restore notes in the job's log whatever

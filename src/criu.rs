@@ -927,6 +927,9 @@ fn supervise_job(dir: &Path, restored: Vec<u32>) -> Result<ExitStatus> {
             }
         }
     }
+    if restoring.is_none() {
+        crate::snapshot::restored(dir);
+    }
     loop {
         if let Some(status) = ended()? {
             shutdown::unregister();

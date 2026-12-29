@@ -48,6 +48,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, ExitCode, Output, Stdio};
 use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 #[path = "../caps.rs"]
@@ -62,6 +63,8 @@ mod keeper;
 #[allow(dead_code)]
 #[path = "../landlock.rs"]
 mod landlock;
+#[path = "../stall.rs"]
+mod stall;
 #[allow(dead_code)]
 #[path = "../supervise.rs"]
 mod supervise;
@@ -648,7 +651,15 @@ impl Warden {
             .arg(env::current_exe()?);
         // SAFETY: lower only makes system calls.
         unsafe { command.pre_exec(|| caps::lower(caps::CAP_SYS_PTRACE)) };
-        let output = command.output()?;
+        let (output, stuck) = patiently(&mut command)?;
+        if stuck {
+            // A CRIU that finished just then has lost its job all the same.
+            return Ok(vec![
+                b"done".to_vec(),
+                supervise::SIGKILL.to_string().into_bytes(),
+                b"CRIU stopped making progress".to_vec(),
+            ]);
+        }
         if output.status.success() {
             // CRIU has exited, so the restored job is the warden's child. The
             // job can rewrite its recorded PID, so check before trusting it.
@@ -701,6 +712,37 @@ impl Warden {
         // job is CRIU's sibling.
         Ok(done(&command.output()?))
     }
+}
+
+/// Run CRIU's restore COMMAND to its end, and say whether it had to be
+/// killed, with whatever it had restored, because it stopped reading images.
+/// The processes it restores read their own memory.
+fn patiently(command: &mut Command) -> Result<(Output, bool)> {
+    let child = command.spawn()?;
+    let own = std::process::id();
+    let read = || {
+        let tree = supervise::tree(own).ok()?;
+        let restore = tree.into_iter().filter(|&pid| pid != own);
+        restore.map(stall::bytes_read).sum()
+    };
+    let (running, ended) = mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        let watch = scope.spawn(move || {
+            let mut stall = stall::Stall::new();
+            let mut stuck = false;
+            while ended.recv_timeout(Duration::from_secs(1)) == Err(RecvTimeoutError::Timeout) {
+                stuck = stuck || stall.stuck(read);
+                if stuck {
+                    let _ = supervise::signal_all(supervise::SIGKILL);
+                }
+            }
+            stuck
+        });
+        let output = child.wait_with_output();
+        drop(running);
+        let stuck = watch.join().map_err(|_| "the restore's watch failed")?;
+        Ok((output?, stuck))
+    })
 }
 
 fn criu(action: &str, images: &[u8]) -> Result<Command> {

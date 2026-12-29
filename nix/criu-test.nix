@@ -65,6 +65,8 @@ pkgs.testers.runNixOSTest {
       worker.user = "tester";
       worker.criu.enable = true;
     };
+    # Give up soon on a restore that hangs, but after a test of one passes.
+    systemd.services.compute-queue.environment.COMPUTE_RESTORE_PATIENCE = "15";
   };
 
   testScript = ''
@@ -412,6 +414,34 @@ pkgs.testers.runNixOSTest {
         worker.succeed(f"touch {queue}/{kept}/work/stop")
         worker.wait_until_succeeds(f"grep -qx completed {queue}/{kept}/result", timeout=60)
         counted = [int(n) for n in worker.succeed(f"cat {queue}/{kept}/work/numbers").split()]
+        t.assertEqual(counted, list(range(len(counted))))
+        only_keepers_hold_capabilities()
+
+    with subtest("a CRIU restore that hangs falls back to the one before"):
+        hung = as_tester("compute worker submit --criu --interval 2 -- ${python} ${counting} stop").strip()
+        htask = f"{queue}/{hung}/compute/jobs/task"
+        worker.wait_until_succeeds(f"test $(ls {htask}/images | grep -cx '[0-9]*') -ge 2", timeout=90)
+        as_tester(f"compute worker pause {hung}")
+        worker.wait_until_succeeds(f"grep -q 'paused after a checkpoint' {queue}/{hung}/log", timeout=90)
+        stuck = worker.succeed(f"readlink {htask}/current").strip()
+        # CRIU waits for a writer when it opens this image. Without checksums,
+        # compute takes the images as they are.
+        worker.succeed(f"cd {htask}/current && rm manifest inventory.img")
+        as_tester(f"mkfifo {htask}/current/inventory.img")
+        as_tester(f"compute worker resume {hung}")
+        worker.wait_until_succeeds(f"test -e {htask}/restoring", timeout=60)
+        worker.wait_until_succeeds(
+            f"grep -q 'restored the job from its last CRIU checkpoint' {queue}/{hung}/log", timeout=90
+        )
+        report = worker.succeed(f"cat {queue}/{hung}/log")
+        before, _, after = report.partition("CRIU stopped making progress")
+        t.assertNotIn("the job survived a restore", before)
+        t.assertIn(f"checkpoint generation {stuck.removeprefix('images/')} could not be restored", after)
+        worker.fail(f"test -e {htask}/{stuck}")
+        worker.wait_until_succeeds(f"test ! -e {htask}/restoring", timeout=30)
+        worker.succeed(f"touch {queue}/{hung}/work/stop")
+        worker.wait_until_succeeds(f"grep -qx completed {queue}/{hung}/result", timeout=60)
+        counted = [int(n) for n in worker.succeed(f"cat {queue}/{hung}/work/numbers").split()]
         t.assertEqual(counted, list(range(len(counted))))
         only_keepers_hold_capabilities()
 

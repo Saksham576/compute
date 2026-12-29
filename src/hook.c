@@ -150,6 +150,11 @@ static void report_restored(const char *dir) {
     }
     if (fd < 0 || write_all(fd, "1", 1) != 0) {
         fprintf(stderr, "compute: cannot report the restored process: %s\n", strerror(errno));
+        // compute would end a restore that never finishes. Without the
+        // file, it takes the job to be back.
+        if (len > 0 && (size_t)len < sizeof(path)) {
+            unlink(path);
+        }
     }
     if (fd >= 0) {
         close(fd);

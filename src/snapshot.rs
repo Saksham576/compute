@@ -1,3 +1,4 @@
+use crate::stall::{Stall, bytes_read};
 use std::cell::Cell;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -68,11 +69,12 @@ const WHOLE: &str = "whole";
 const RETIRED: &str = ".retired";
 
 /// Counts the processes of a DMTCP job that its last restore brought back,
-/// a byte for each. The job's hook adds them, and a job launched under a
-/// hook from before it did has no such file.
+/// a byte for each. The job's hook adds them, or removes the file if it
+/// cannot. A job launched under a hook from before that has no such file.
 const RESUMED: &str = "resumed";
-/// Exists from the start of a restore until each process has reported in
-/// `resumed`.
+/// Exists from the start of a restore until the job is back: once each
+/// process has reported in `resumed`, or once CRIU has finished and the
+/// job's GPU state has returned.
 const RESTORING: &str = "restoring";
 /// Names the checkpoint that the job's last restore failed on, once an
 /// older one remains to try.
@@ -250,9 +252,14 @@ pub fn restore_point(dir: &Path, rejected: Option<&str>) -> io::Result<Vec<PathB
 pub fn await_reports(dir: &Path) -> io::Result<()> {
     if dir.join(RESUMED).symlink_metadata().is_ok() {
         expect_reports(dir)?;
-        crate::queue::publish(dir, RESTORING, b"")?;
+        begin(dir)?;
     }
     Ok(())
+}
+
+/// Record that the job in DIR is being restored, until `restored`.
+pub fn begin(dir: &Path) -> io::Result<()> {
+    crate::queue::publish(dir, RESTORING, b"")
 }
 
 /// Whether a restore of the job in DIR has yet to bring back every process.
@@ -260,84 +267,73 @@ pub fn restoring(dir: &Path) -> bool {
     dir.join(RESTORING).symlink_metadata().is_ok()
 }
 
-/// How long DMTCP may read nothing of an image it is loading. On one that
-/// was cut short before compression, it retries at the end for ever.
-const PATIENCE: Duration = Duration::from_secs(300);
+/// Record that the job in DIR is back, if it was being restored.
+pub fn restored(dir: &Path) {
+    match fs::remove_file(dir.join(RESTORING)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            eprintln!("compute: cannot record that the job is back: {error}");
+        }
+        _ => {}
+    }
+}
 
 /// Follows a restore until every process of the job is back.
 struct Restore {
     processes: u64,
-    patience: Duration,
-    /// What the loaders had read when they last made progress.
-    read: Option<u64>,
-    stalled: Duration,
-    checked: Instant,
+    stall: Stall,
 }
 
 impl Restore {
     /// Follow the restore of the job in DIR from IMAGES, unless the job's
     /// hook does not report one.
     fn follow(dir: &Path, images: &[PathBuf]) -> Option<Self> {
-        // Tests shorten the wait.
-        let patience = std::env::var("COMPUTE_RESTORE_PATIENCE").ok();
-        let patience = patience.and_then(|seconds| seconds.parse().ok());
         restoring(dir).then(|| Self {
             processes: images.len() as u64,
-            patience: patience.map_or(PATIENCE, Duration::from_secs),
-            read: None,
-            stalled: Duration::ZERO,
-            checked: Instant::now(),
+            stall: Stall::new(),
         })
     }
 
     fn finished(&self, dir: &Path) -> bool {
-        let reports = dir.join(RESUMED).symlink_metadata();
-        reports.is_ok_and(|reports| reports.len() >= self.processes)
+        reports(dir).is_none_or(|back| back >= self.processes)
     }
 
-    fn stuck(&mut self) -> io::Result<bool> {
-        if self.checked.elapsed() < Duration::from_secs(1) {
-            return Ok(false);
-        }
-        let read = loaded()?;
-        Ok(self.stalls(read, Instant::now()))
-    }
-
-    // Whether the loaders, which have READ this much by NOW, have stopped
-    // for too long. A slow or throttled restore still reads. Pauses stop
-    // this process too, so a long gap between two checks counts as a short one.
-    fn stalls(&mut self, read: Option<u64>, now: Instant) -> bool {
-        let gap = now.duration_since(self.checked).min(Duration::from_secs(2));
-        self.checked = now;
-        if read.is_none() || read != self.read {
-            self.read = read;
-            self.stalled = Duration::ZERO;
+    /// Why DMTCP will never finish the restore, once it has neither read
+    /// nor brought back a process for too long. It may still be loading
+    /// one process while others wait for it.
+    fn stuck(&mut self, dir: &Path) -> Option<&'static str> {
+        let progress = || {
+            let read: Option<u64> = loaders().into_iter().map(bytes_read).sum();
+            Some(read? + reports(dir)?)
+        };
+        if !self.stall.stuck(progress) {
+            None
+        } else if loaders().is_empty() {
+            Some("DMTCP did not bring back every process of the checkpoint")
         } else {
-            self.stalled += gap;
+            Some("DMTCP stopped reading the checkpoint before its end")
         }
-        self.stalled >= self.patience
     }
 }
 
-/// How much DMTCP's loaders have read, or None if there are none or it cannot
-/// be told. A process keeps the loader's name until its memory is back.
-fn loaded() -> io::Result<Option<u64>> {
-    let mut read = None;
-    // The drain adopts restored processes that have lost their parent.
-    for pid in crate::supervise::tree(std::os::unix::process::parent_id())? {
-        let proc = PathBuf::from(format!("/proc/{pid}"));
-        if !fs::read_to_string(proc.join("comm")).is_ok_and(|name| name == "mtcp_restart\n") {
-            continue;
-        }
-        let Some(bytes) = fs::read_to_string(proc.join("io")).ok().and_then(|io| {
-            io.lines()
-                .find_map(|line| line.strip_prefix("rchar: ")?.parse::<u64>().ok())
-        }) else {
-            return Ok(None);
-        };
-        read = Some(read.unwrap_or(0) + bytes);
+/// How many processes the restore in DIR has brought back, or None once a
+/// process could not report. Its hook then removes the file, so that a
+/// running job never passes for a restore that hangs.
+fn reports(dir: &Path) -> Option<u64> {
+    match dir.join(RESUMED).symlink_metadata() {
+        Ok(reports) => Some(reports.len()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => Some(0),
     }
-    Ok(read)
+}
+
+/// DMTCP's loaders. A process keeps this name until its memory is back.
+fn loaders() -> Vec<u32> {
+    // The drain adopts restored processes that have lost their parent.
+    let mut pids = crate::supervise::tree(std::os::unix::process::parent_id()).unwrap_or_default();
+    pids.retain(|pid| {
+        fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|name| name == "mtcp_restart\n")
+    });
+    pids
 }
 
 /// Once a restore of IMAGES in DIR has ended in failure, reject their
@@ -761,12 +757,10 @@ pub fn run(
         }
         if let Some(following) = &mut restore {
             if following.finished(dir) {
-                if let Err(error) = fs::remove_file(dir.join(RESTORING)) {
-                    eprintln!("compute: cannot record that the job is back: {error}");
-                }
+                self::restored(dir);
                 restore = None;
-            } else if following.stuck()? {
-                eprintln!("compute: DMTCP stopped reading the checkpoint before its end");
+            } else if let Some(why) = following.stuck(dir) {
+                eprintln!("compute: {why}");
                 crate::supervise::signal_all(crate::supervise::SIGKILL)?;
                 return child.wait();
             }
@@ -1037,34 +1031,6 @@ mod tests {
     }
 
     #[test]
-    fn only_a_restore_that_reads_nothing_for_long_is_stuck() {
-        let start = Instant::now();
-        let mut restore = Restore {
-            processes: 1,
-            patience: Duration::from_secs(5),
-            read: None,
-            stalled: Duration::ZERO,
-            checked: start,
-        };
-        let mut second = 0;
-        let mut after = |seconds: u64, read| {
-            second += seconds;
-            restore.stalls(read, start + Duration::from_secs(second))
-        };
-        // Before the loader starts, and while it reads, however slowly.
-        for _ in 0..10 {
-            assert!(!after(1, None));
-        }
-        for read in 1..10 {
-            assert!(!after(1, Some(read)));
-            assert!(!after(4, Some(read)));
-        }
-        // A pause stops the supervisor and the loader together.
-        assert!(!after(3600, Some(9)));
-        assert!(after(1, Some(9)));
-    }
-
-    #[test]
     fn a_restore_lasts_until_every_process_reports() {
         let dir = std::env::temp_dir().join(format!("compute-restoring-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -1084,6 +1050,15 @@ mod tests {
         assert!(restoring(&dir));
         run(&dir, None, Some(&images), &mut command).unwrap();
         assert!(!restoring(&dir));
+        // Without a report that a process could not make, the job counts as
+        // back, and a failure after that as its own.
+        await_reports(&dir).unwrap();
+        let mut command = Command::new("sh");
+        command.args(["-c", "rm resumed; sleep 0.3"]);
+        run(&dir, None, Some(&images), command.current_dir(&dir)).unwrap();
+        assert!(!restoring(&dir));
+        judge(&dir, &images).unwrap();
+        assert!(!rejected(&dir));
         fs::remove_dir_all(dir).unwrap();
     }
 

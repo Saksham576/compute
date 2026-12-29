@@ -375,11 +375,11 @@ on the original worker for reconciliation. The SSH VM tests both paths.
   process has reported, and the supervisor ends a restore that reads
   nothing for five minutes and falls back. `tests/recovery.py` and
   `nix/vm-test.nix` cut an image short.
-- [ ] Notice a DMTCP restore that hangs after every image is loaded, such
-  as while its processes reconnect. None has been seen. The restore test
-  does not pass, but the job stays until someone cancels it.
-- [ ] Notice a CRIU restore that hangs. None has been seen. Nothing limits
-  its time, and the restore test only checks that the process lives.
+- [x] Notice a restore that hangs elsewhere: in DMTCP once every image is
+  loaded, such as while its processes reconnect, and under CRIU. Neither
+  has been seen outside a test. The same five minutes apply, and a CRIU
+  job's restore test now waits for CRIU too. `tests/recovery.py` and
+  `nix/criu-test.nix` put FIFOs where a restore opens a file.
 - [x] Verify integrity and record kernel, driver and environment compatibility.
   gzip's checksum covers DMTCP's images, and CRIU's images carry BLAKE2
   checksums written with them. Each checkpoint records the kernel, NVIDIA

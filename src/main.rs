@@ -24,6 +24,7 @@ mod scheduler;
 mod select;
 mod shutdown;
 mod snapshot;
+mod stall;
 mod storage;
 mod supervise;
 mod transfer;
@@ -376,6 +377,9 @@ fn queue_task(
             let rejected = snapshot::take_rejected(&dir)?;
             let rejected = rejected.as_deref();
             if dir.join("criu").exists() {
+                if let Err(err) = snapshot::begin(&dir) {
+                    eprintln!("compute: cannot record that the job is being restored: {err}");
+                }
                 // Choose the images first, since the working tree pairs with them.
                 criu::choose(&dir, rejected)?;
                 compat::compare(&dir.join("current"));

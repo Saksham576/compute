@@ -315,6 +315,58 @@ def test_hung_restore(executable, root):
     assert (job / "work/numbers").read_text().splitlines()[-1] == "49", log()
 
 
+def test_hung_reconnection(executable, root):
+    """A restore that hangs once its image is loaded ends in the same way."""
+    job = checkpoint_twice(executable, root)
+    task, log = job / "compute/jobs/task", (job / "log").read_text
+    newer = max(task.glob("generation-*"))
+    # DMTCP waits for a writer when it reopens the job's file.
+    held = Path(tempfile.gettempdir()) / f"compute-held-{job.name}"
+    os.mkfifo(held)
+    env = dict(os.environ, COMPUTE_RESTORE_PATIENCE="12")
+    try:
+        subprocess.run([executable, "queue-drain"], env=env, check=True, timeout=60)
+    finally:
+        held.unlink()
+    assert (job / "result").read_text() == "completed", log()
+    before, _, after = log().partition("DMTCP did not bring back every process")
+    assert "survived a restore" not in before, log()
+    rejection = f"checkpoint {newer.name.replace('-', ' ')} could not be restored"
+    assert after.count(rejection) == 1, log()
+    assert not newer.exists() and not (task / "restoring").exists(), log()
+    assert (job / "work/numbers").read_text().splitlines()[-1] == "49", log()
+
+
+def test_unreported_restore(executable, root):
+    """A job that runs again but could not say so is left alone."""
+    job = checkpoint_twice(executable, root)
+    task, log = job / "compute/jobs/task", (job / "log").read_text
+    held = Path(tempfile.gettempdir()) / f"compute-held-{job.name}"
+    os.mkfifo(held)
+    # Less than the job still has to run.
+    env = dict(os.environ, COMPUTE_RESTORE_PATIENCE="3")
+    drain = subprocess.Popen([executable, "queue-drain"], env=env, start_new_session=True)
+    try:
+        wait("the restore", (task / "restoring").exists)
+        (task / "resumed").chmod(0)
+        # DMTCP waits here until the file has a writer.
+        writer = []
+        opener = threading.Thread(target=lambda: writer.append(open(held, "w")), daemon=True)
+        opener.start()
+        opener.join(30)
+        assert writer, log()
+        drain.wait(timeout=60)
+    finally:
+        if drain.poll() is None:
+            os.killpg(drain.pid, signal.SIGKILL)
+        drain.wait()
+        held.unlink()
+    assert "cannot report the restored process" in log(), log()
+    assert (job / "result").read_text() == "completed", log()
+    assert "did not bring back" not in log() and "could not be restored" not in log(), log()
+    assert (job / "work/numbers").read_text().splitlines()[-1] == "49", log()
+
+
 def test_lost_child_image(executable, root):
     """A job whose child dies writing its image resumes from its last complete pair."""
     os.environ.update(COMPUTE_QUEUE_DIR=str(root), COMPUTE_SNAPSHOT_WORK="1", COMPUTE_CAPACITY="")
@@ -444,6 +496,8 @@ TESTS = [
     test_unpaired_checkpoint,
     test_unrestorable_checkpoint,
     test_hung_restore,
+    test_hung_reconnection,
+    test_unreported_restore,
     test_lost_child_image,
     test_memory_eviction,
 ]

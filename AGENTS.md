@@ -208,13 +208,20 @@ All client jobs go through one scheduler.
   open only for writing, and fails if the job was reading it. It treats
   the end of an image as success, so `mtcp_restart` spins forever on one
   that was cut short before compression.
-- The supervisor therefore ends a restore whose `mtcp_restart` processes
-  read nothing for five minutes, and rejects the checkpoint. It counts only
-  its own running time, since pauses stop it too, and bytes rather than
-  time overall, since a throttled restore of a large image can take hours.
-  A process keeps that name until its memory is back. The `restoring` file
-  lasts until every process has reported, and no restore test passes
-  before then. Tests shorten the wait with COMPUTE_RESTORE_PATIENCE.
+- The supervisor therefore ends a restore once src/stall.rs has seen no
+  progress for five minutes, and rejects the checkpoint. Progress is a byte
+  read by a process still named `mtcp_restart`, which lasts until its
+  memory is back, or another report in resumed. src/stall.rs adds rchar,
+  which misses a read in progress, to read_bytes, which misses pipes and
+  cached files. It counts only its own running time, since pauses stop it
+  too, and never time overall, since a throttled restore of a large image
+  can take hours.
+- A hook that cannot report removes resumed, and the job then counts as
+  back. Otherwise compute would end a healthy job that restored on a full
+  disk.
+- The `restoring` file lasts until the job is back, under either engine,
+  and no restore test passes before then. Tests shorten the wait with
+  COMPUTE_RESTORE_PATIENCE.
 
 ### CRIU and CUDA
 
@@ -237,6 +244,9 @@ All client jobs go through one scheduler.
   CRIU's sibling. Restores recreate the job as CRIU's child for the
   warden, a subreaper, to adopt. The job can rewrite its recorded PID, so
   the warden dumps only its own live child.
+- The warden also ends a restore in which neither CRIU nor what it has
+  restored reads anything for five minutes. The supervisor cannot, since
+  /proc hides them from it, and it waits for the keeper's answer.
 - A CRIU job's supervisor runs in a Landlock domain of its own, since the
   job's symlinks could otherwise lead its file operations into other jobs.
   There /proc hides the job's processes and the CUDA driver refuses its
