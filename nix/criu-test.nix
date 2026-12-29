@@ -3,11 +3,17 @@ let
   python = pkgs.lib.getExe pkgs.python3;
   criu = pkgs.lib.getExe' pkgs.criu "criu";
   # Appends consecutive integers until released, syncing each one so that a
-  # crash loses nothing written before the last checkpoint.
+  # crash loses nothing written before the last checkpoint. It keeps a file
+  # in the worker's private /tmp open once its home holds one named hold.
   counting = pkgs.writeText "counting.py" ''
     import os, sys, time
+    home, held = os.environ["HOME"], None
     i = 0
     while not os.path.exists(sys.argv[1]):
+        if held is None and os.path.exists(os.path.join(home, "hold")):
+            open("/tmp/held", "w").close()
+            held = open("/tmp/held")
+            open(os.path.join(home, "holding"), "w").close()
         with open("numbers", "a") as output:
             print(i, file=output)
             output.flush()
@@ -339,9 +345,11 @@ pkgs.testers.runNixOSTest {
         worker.wait_until_succeeds(
             f"grep -q 'paused after a checkpoint' {queue}/{lured}/log", timeout=90
         )
-        # The job could plant this link. CRIU cannot write its log there, and
-        # the supervisor then quotes the log's errors in the job's own log.
-        as_tester(f"ln -sfn {queue}/secret {ltask}/current/restore.log")
+        # The job could plant this link in every checkpoint. CRIU cannot write
+        # its log there, and the supervisor then quotes the log's errors in the
+        # job's own log.
+        for generation in worker.succeed(f"ls -d {ltask}/images/[0-9]*").split():
+            as_tester(f"ln -sfn {queue}/secret {generation}/restore.log")
         as_tester("compute worker resume")
         worker.wait_until_succeeds(f"test -e {queue}/{lured}/result", timeout=60)
         told = worker.succeed(f"cat {queue}/{lured}/log")
@@ -404,6 +412,33 @@ pkgs.testers.runNixOSTest {
         worker.succeed(f"touch {queue}/{kept}/work/stop")
         worker.wait_until_succeeds(f"grep -qx completed {queue}/{kept}/result", timeout=60)
         counted = [int(n) for n in worker.succeed(f"cat {queue}/{kept}/work/numbers").split()]
+        t.assertEqual(counted, list(range(len(counted))))
+        only_keepers_hold_capabilities()
+
+    with subtest("a CRIU checkpoint that cannot be restored falls back to the one before"):
+        lost = as_tester("compute worker submit --criu -- ${python} ${counting} stop").strip()
+        ltask = f"{queue}/{lost}/compute/jobs/task"
+        worker.wait_until_succeeds(f"test -s {queue}/{lost}/work/numbers", timeout=60)
+        as_tester(f"compute worker checkpoint {lost}")
+        worker.wait_until_succeeds(f"test -L {ltask}/current", timeout=60)
+        older = worker.succeed(f"readlink {ltask}/current").strip()
+        worker.succeed(f"touch {queue}/{lost}/home/hold")
+        worker.wait_until_succeeds(f"test -e {queue}/{lost}/home/holding", timeout=30)
+        # The stop saves the job with the open file, which goes with the
+        # worker's private /tmp.
+        worker.succeed("systemctl restart compute-queue.service")
+        worker.wait_until_succeeds(
+            f"grep -q 'restored the job from its last CRIU checkpoint' {queue}/{lost}/log", timeout=90
+        )
+        report = worker.succeed(f"cat {queue}/{lost}/log")
+        t.assertIn("criu restore failed", report)
+        t.assertIn(f"could not be restored, so the job resumes from generation {older.removeprefix('images/')}", report)
+        t.assertEqual(report.count("trying the one before it"), 1, report)
+        t.assertEqual(worker.succeed(f"readlink {ltask}/current").strip(), older)
+        worker.fail(f"test -e {ltask}/rejected")
+        worker.succeed(f"touch {queue}/{lost}/work/stop")
+        worker.wait_until_succeeds(f"grep -qx completed {queue}/{lost}/result", timeout=60)
+        counted = [int(n) for n in worker.succeed(f"cat {queue}/{lost}/work/numbers").split()]
         t.assertEqual(counted, list(range(len(counted))))
         only_keepers_hold_capabilities()
   '';

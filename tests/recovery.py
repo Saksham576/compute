@@ -276,6 +276,21 @@ def test_unpaired_checkpoint(executable, root):
     assert len(list((job / "compute/jobs/task").glob("generation-*"))) == 2, log()
 
 
+def test_unrestorable_checkpoint(executable, root):
+    """A checkpoint that DMTCP cannot restore makes way for the one before it."""
+    job = checkpoint_twice(executable, root)
+    task, log = job / "compute/jobs/task", (job / "log").read_text
+    # DMTCP cannot reopen a file to read that is gone, like one in the
+    # private /tmp of a worker that has restarted.
+    newer = max(task.glob("generation-*"))
+    subprocess.run([executable, "queue-drain"], check=True, timeout=60)
+    assert (job / "result").read_text() == "completed", log()
+    rejection = f"checkpoint {newer.name.replace('-', ' ')} could not be restored"
+    assert log().count(rejection) == 1, log()
+    assert not newer.exists() and not (task / "rejected").exists(), log()
+    assert (job / "work/numbers").read_text().splitlines()[-1] == "49", log()
+
+
 def test_lost_child_image(executable, root):
     """A job whose child dies writing its image resumes from its last complete pair."""
     os.environ.update(COMPUTE_QUEUE_DIR=str(root), COMPUTE_SNAPSHOT_WORK="1", COMPUTE_CAPACITY="")
@@ -416,6 +431,8 @@ if __name__ == "__main__":
         test_failed_dump(sys.argv[1], Path(tmp))
     with tempfile.TemporaryDirectory(dir=base, prefix="compute-") as tmp:
         test_unpaired_checkpoint(sys.argv[1], Path(tmp))
+    with tempfile.TemporaryDirectory(dir=base, prefix="compute-") as tmp:
+        test_unrestorable_checkpoint(sys.argv[1], Path(tmp))
     with tempfile.TemporaryDirectory(dir=base, prefix="compute-") as tmp:
         test_lost_child_image(sys.argv[1], Path(tmp))
     with tempfile.TemporaryDirectory(dir=base, prefix="compute-") as tmp:

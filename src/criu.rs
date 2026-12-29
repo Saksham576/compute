@@ -254,7 +254,16 @@ pub fn resume(dir: &Path) -> Result<ExitStatus> {
         eprintln!("compute: {}", String::from_utf8_lossy(&note));
     }
     let (status, stderr) = ran(&reply)?;
-    explain(status, &stderr, &image, "restore")?;
+    if let Err(err) = explain(status, &stderr, &image, "restore") {
+        // CRIU kills what it restored if it fails, so the job never ran.
+        if !shutdown::stopping()
+            && let Ok(newest) = current(dir)
+            && previous(&dir.join("images"), newest)?.is_some()
+        {
+            crate::snapshot::reject(dir, &newest.to_string())?;
+        }
+        return Err(err);
+    }
     let tree = job_tree()?;
     let suspended: Vec<_> = read_pids(&image.join("cuda"))?
         .into_iter()
@@ -562,18 +571,23 @@ fn current(dir: &Path) -> io::Result<u64> {
     }
 }
 
+/// The generation in IMAGES before NUMBER, to fall back on.
+fn previous(images: &Path, number: u64) -> io::Result<Option<u64>> {
+    Ok(generations(images)?
+        .into_iter()
+        .filter(|&n| n < number)
+        .max())
+}
+
 // Only the supervisor calls this, between dumps. Keep the current generation
-// and the one before it, to fall back on if the current one is damaged.
+// and the one before it, to fall back on if the current one is unusable.
 fn retire(dir: &Path) -> io::Result<()> {
     let images = dir.join("images");
     if !images.is_dir() {
         return Ok(());
     }
     let current = current(dir)?;
-    let previous = generations(&images)?
-        .into_iter()
-        .filter(|&n| n < current)
-        .max();
+    let previous = previous(&images, current)?;
     for item in fs::read_dir(&images)? {
         let item = item?;
         let name = item.file_name();
@@ -678,27 +692,31 @@ fn verify(generation: &Path) -> std::result::Result<(), String> {
     Err(why.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
-/// Before a restore, make sure that `current` names intact images, falling
-/// back to the generation before it if not.
-pub fn choose(dir: &Path) -> Result<()> {
+/// Before a restore, make sure that `current` names intact images that the
+/// last restore did not REJECT, falling back to the generation before it if
+/// not.
+pub fn choose(dir: &Path, rejected: Option<&str>) -> Result<()> {
     let images = dir.join("images");
     // Jobs dumped before generations keep a single image in place.
     if !images.is_dir() {
         return Ok(());
     }
     let newest = current(dir)?;
-    let Err(why) = verify(&images.join(newest.to_string())) else {
-        return Ok(());
+    let why = if rejected == Some(newest.to_string().as_str()) {
+        "could not be restored".into()
+    } else {
+        match verify(&images.join(newest.to_string())) {
+            Ok(()) => return Ok(()),
+            Err(why) => format!("is damaged ({why})"),
+        }
     };
-    let previous = generations(&images)?
-        .into_iter()
-        .filter(|&n| n < newest)
-        .max();
-    let Some(previous) = previous.filter(|n| verify(&images.join(n.to_string())).is_ok()) else {
-        return Err(format!("no intact checkpoint (generation {newest}: {why})").into());
+    let Some(previous) =
+        previous(&images, newest)?.filter(|n| verify(&images.join(n.to_string())).is_ok())
+    else {
+        return Err(format!("no usable checkpoint (generation {newest} {why})").into());
     };
     eprintln!(
-        "compute: checkpoint generation {newest} is damaged ({why}), \
+        "compute: checkpoint generation {newest} {why}, \
          so the job resumes from generation {previous}"
     );
     queue::repoint(
@@ -1087,7 +1105,7 @@ mod tests {
             assert!(verify(&generation).is_ok());
         }
         symlink("images/2", task.join("current")).unwrap();
-        choose(&task).unwrap();
+        choose(&task, None).unwrap();
         assert_eq!(current(&task).unwrap(), 2);
         // A changed byte, or a missing image, fails the check.
         fs::write(task.join("images/1/pages-1.img"), "pages X").unwrap();
@@ -1097,15 +1115,38 @@ mod tests {
         assert!(verify(&task.join("images/1")).is_err());
         fs::write(task.join("images/1/core-7.img"), "core").unwrap();
         fs::write(task.join("images/2/pages-1.img"), "pages X").unwrap();
-        choose(&task).unwrap();
+        choose(&task, None).unwrap();
         assert_eq!(current(&task).unwrap(), 1);
         assert!(!task.join("images/2").exists());
         // With nothing intact to fall back on, the restore fails.
         fs::write(task.join("images/1/pages-1.img"), "pages X").unwrap();
-        assert!(choose(&task).is_err());
+        assert!(choose(&task, None).is_err());
         // Generations from before checksums pass unchecked.
         fs::remove_file(task.join("images/1/manifest")).unwrap();
-        choose(&task).unwrap();
+        choose(&task, None).unwrap();
+        fs::remove_dir_all(task).unwrap();
+    }
+
+    #[test]
+    fn a_rejected_generation_falls_back_to_the_one_before() {
+        let task = env::temp_dir().join(format!("compute-criu-reject-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&task);
+        for n in ["3", "4"] {
+            fs::create_dir_all(task.join("images").join(n)).unwrap();
+        }
+        symlink("images/4", task.join("current")).unwrap();
+        // A stale rejection of another generation changes nothing.
+        choose(&task, Some("3")).unwrap();
+        assert_eq!(current(&task).unwrap(), 4);
+        choose(&task, Some("4")).unwrap();
+        assert_eq!(current(&task).unwrap(), 3);
+        assert!(!task.join("images/4").exists());
+        assert_eq!(previous(&task.join("images"), 3).unwrap(), None);
+        let error = choose(&task, Some("3")).unwrap_err().to_string();
+        assert!(
+            error.contains("generation 3 could not be restored"),
+            "{error}"
+        );
         fs::remove_dir_all(task).unwrap();
     }
 }

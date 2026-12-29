@@ -78,7 +78,11 @@ practical and ordinary commands such as `compute status` over SSH.
   generations on across restores. src/snapshot.rs restores the newest
   whole set that passes gzip's check, falling back to the one before,
   removes newer and partial sets before a restore and retires all but the
-  last two whole sets once a newer one is durable. Paired jobs keep the
+  last two whole sets once a newer one is durable. A checkpoint that its
+  engine cannot restore is rejected, and the drain starts a new attempt
+  from the one before. The hook adds a byte to resumed for each restored
+  process before its threads run, so a job that ran again takes the blame
+  for its own failure. Paired jobs keep the
   pair before as previous, and CRIU jobs the generation before, with BLAKE2
   checksums that src/criu.rs checks before a restore. src/compat.rs records
   the host in each checkpoint and notes in the job log what differs at a

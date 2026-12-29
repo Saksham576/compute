@@ -50,7 +50,10 @@ and the one before. Before a restore it checks the newest: gzip's
 checksum covers DMTCP's compressed images, and CRIU's images carry BLAKE2
 checksums recorded when they were written. If they are damaged, the job
 resumes from the checkpoint before, with its files, and the job's log
-says so.
+says so. The same happens if DMTCP or CRIU cannot restore the newest,
+for example because a file that the job had open in `/tmp` is gone. A job
+that runs again after a restore and then fails has failed by itself, so
+it does not go back to an older checkpoint.
 
 Each checkpoint also records the kernel, NVIDIA driver, CPU features and
 compute build that wrote it. A restore notes in the job's log whatever

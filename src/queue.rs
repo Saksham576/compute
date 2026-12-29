@@ -1498,6 +1498,21 @@ fn watch(
             mirror_pause(root, &mut mirrored)?;
         }
         if let Some(status) = child.try_wait()? {
+            // The supervisor found that the job never ran again. Each
+            // attempt drops the checkpoint before it, so they come to an end.
+            if checkpointed
+                && !status.success()
+                && crate::snapshot::rejected(&dir.join("compute/jobs/task"))
+            {
+                // A failed restore can leave its coordinator behind.
+                supervise::kill_all(child)?;
+                note(
+                    dir,
+                    "the job's newest checkpoint could not be restored, \
+                     trying the one before it",
+                );
+                return Ok(Outcome::Paused);
+            }
             if checkpointed
                 && !criu
                 && !status.success()

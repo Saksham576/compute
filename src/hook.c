@@ -1,6 +1,6 @@
 // DMTCP calls PRECHECKPOINT with application threads stopped, before it
-// writes the image, and RESUME with the new image installed. Every process
-// of the job runs these hooks.
+// writes the image, RESUME with the new image installed and RESTART in a
+// restored process. Every process of the job runs these hooks.
 // Keep filesystem operations outside the checkpointed address space.
 #define _GNU_SOURCE
 #include <version.h>
@@ -137,9 +137,29 @@ static void confirm_snapshot(const char *dir) {
     }
 }
 
+// Tell compute that DMTCP has restored this process. DMTCP runs this hook
+// last, before any thread of the process continues. compute empties the file
+// before a restore and expects a byte from each process, so a restore that
+// fails earlier cannot pass for a failure of the job.
+static void report_restored(const char *dir) {
+    char path[PATH_MAX];
+    int len = snprintf(path, sizeof(path), "%s/resumed", dir);
+    int fd = -1;
+    if (len > 0 && (size_t)len < sizeof(path)) {
+        fd = open(path, O_WRONLY | O_APPEND | O_CLOEXEC | O_NOFOLLOW);
+    }
+    if (fd < 0 || write_all(fd, "1", 1) != 0) {
+        fprintf(stderr, "compute: cannot report the restored process: %s\n", strerror(errno));
+    }
+    if (fd >= 0) {
+        close(fd);
+    }
+}
+
 static void on_event(DmtcpEvent_t event, DmtcpEventData_t *data) {
     char dir[PATH_MAX];
-    if (event != DMTCP_EVENT_PRECHECKPOINT && event != DMTCP_EVENT_RESUME) {
+    if (event != DMTCP_EVENT_PRECHECKPOINT && event != DMTCP_EVENT_RESUME &&
+        event != DMTCP_EVENT_RESTART) {
         return;
     }
     if (job_dir(dir, sizeof(dir)) != 0) {
@@ -149,6 +169,8 @@ static void on_event(DmtcpEvent_t event, DmtcpEventData_t *data) {
     if (event == DMTCP_EVENT_PRECHECKPOINT) {
         enter_generation(dir);
         record_clocks(dir);
+    } else if (event == DMTCP_EVENT_RESTART) {
+        report_restored(dir);
     } else {
         confirm_snapshot(dir);
     }

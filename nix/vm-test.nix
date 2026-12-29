@@ -54,14 +54,19 @@ let
             image.seek(middle)
             image.write(bytes([byte ^ 0xFF]))
   '';
-  # Counts for a while, and fails once its home holds a file named fail.
-  # Its home survives restores, unlike its working tree.
+  # Counts for a while. It fails once its home holds a file named fail, and
+  # keeps a file in the worker's private /tmp open once it holds one named
+  # hold. Its home survives restores, unlike its working tree.
   counter = pkgs.writeText "counter.py" ''
     import os, sys, time
-    fail = os.path.join(os.environ["HOME"], "fail")
+    home, held = os.environ["HOME"], None
     for i in range(40):
-        if os.path.exists(fail):
+        if os.path.exists(os.path.join(home, "fail")):
             sys.exit("told to fail")
+        if held is None and os.path.exists(os.path.join(home, "hold")):
+            open("/tmp/held", "w").close()
+            held = open("/tmp/held")
+            open(os.path.join(home, "holding"), "w").close()
         with open("count", "a") as out:
             print(i, file=out)
         time.sleep(0.5)
@@ -509,6 +514,27 @@ pkgs.testers.runNixOSTest {
         t.assertIn(f"written under kernel 0.0.0, and this host has {worker.succeed('uname -r').strip()}", report)
         # The pair before rolls the job's files back with it.
         counted = worker.succeed(f"cat {queue}/{kept}/work/count").split()
+        t.assertEqual(counted, [str(i) for i in range(40)])
+
+    with subtest("a checkpoint that cannot be restored falls back to the pair before it"):
+        lost = as_tester("compute worker submit -- ${python} ${counter}").strip()
+        ltask = f"{queue}/{lost}/compute/jobs/task"
+        worker.wait_until_succeeds(f"test -s {queue}/{lost}/work/count", timeout=60)
+        as_tester(f"compute worker checkpoint {lost}")
+        worker.wait_until_succeeds(f"grep -q 'manual checkpoint complete' {queue}/{lost}/log", timeout=60)
+        worker.succeed(f"touch {queue}/{lost}/home/hold")
+        worker.wait_until_succeeds(f"test -e {queue}/{lost}/home/holding", timeout=30)
+        # The stop saves the job with the open file, which goes with the
+        # worker's private /tmp.
+        worker.succeed("systemctl restart compute-queue.service")
+        worker.wait_until_succeeds(f"test -e {queue}/{lost}/result", timeout=120)
+        report = worker.succeed(f"cat {queue}/{lost}/log")
+        t.assertEqual(worker.succeed(f"cat {queue}/{lost}/result"), "completed", report)
+        t.assertIn("DMTCP could not restore the job", report)
+        t.assertIn("the newest checkpoint could not be restored, so the job resumes", report)
+        t.assertEqual(report.count("trying the one before it"), 1, report)
+        worker.fail(f"test -e {ltask}/rejected")
+        counted = worker.succeed(f"cat {queue}/{lost}/work/count").split()
         t.assertEqual(counted, [str(i) for i in range(40)])
   '';
 }

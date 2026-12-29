@@ -272,6 +272,8 @@ fn queue_task(
     command.args(["-n", "19"]).env_remove("XDG_STATE_HOME");
     let lock;
     let mut snapshots = None;
+    // The images that a DMTCP job is restored from.
+    let mut restored = None;
     // Some(job) launches with CRIU, and Some(None) resumes with CRIU.
     let mut criu_job = None;
     let open_snapshots = || snapshot::Snapshots::open(&dir, root.join("work"));
@@ -330,6 +332,7 @@ fn queue_task(
                     queue::publish(&dir, "paired", b"")?;
                 }
                 if let Some(plugin) = plugin {
+                    snapshot::expect_reports(&dir)?;
                     command.arg("--with-plugin").arg(plugin);
                 }
                 command
@@ -351,9 +354,11 @@ fn queue_task(
                 return Err("job already completed".into());
             }
             agree(dir.join("criu").exists())?;
+            let rejected = snapshot::take_rejected(&dir)?;
+            let rejected = rejected.as_deref();
             if dir.join("criu").exists() {
                 // Choose the images first, since the working tree pairs with them.
-                criu::choose(&dir)?;
+                criu::choose(&dir, rejected)?;
                 compat::compare(&dir.join("current"));
                 if dir.join("paired").exists() {
                     snapshot::restore_work(&dir, &root.join("work"))?;
@@ -378,11 +383,11 @@ fn queue_task(
                 }
                 let images = if paired {
                     let manager = open_snapshots()?;
-                    let images = manager.restore()?;
+                    let images = manager.restore(rejected)?;
                     snapshots = Some(manager);
                     images
                 } else {
-                    snapshot::restore_point(&dir)?
+                    snapshot::restore_point(&dir, rejected)?
                 };
                 if let Some(checkpoint) = images[0].parent() {
                     compat::compare(checkpoint);
@@ -391,6 +396,7 @@ fn queue_task(
                 // that the drain cannot mistake a later failure of the job
                 // itself for another.
                 snapshot::tidy(&dir, &images[0])?;
+                snapshot::await_reports(&dir)?;
                 use std::os::unix::ffi::OsStringExt;
                 let cwd = OsString::from_vec(queue::read_job_file(&dir.join("cwd"))?);
                 // The restored job takes this working directory, and the
@@ -408,7 +414,8 @@ fn queue_task(
                     })
                     .arg("--ckptdir")
                     .arg(&dir)
-                    .args(images);
+                    .args(&images);
+                restored = Some(images);
             }
         }
         _ => return Err(INVALID.into()),
@@ -434,6 +441,11 @@ fn queue_task(
     shutdown::unregister();
     if status.success() {
         queue::publish(&dir, "finished", b"")?;
+    } else if let Some(images) = restored
+        // A stop also ends a restore.
+        && !shutdown::stopping()
+    {
+        snapshot::judge(&dir, &images)?;
     }
     Ok(ExitCode::from(
         status

@@ -64,6 +64,44 @@ const PREVIOUS: &str = "previous";
 /// only under this name.
 const RETIRED: &str = ".retired";
 
+/// Counts the processes of a DMTCP job that its last restore brought back,
+/// a byte for each. The job's hook adds them, and a job launched under a
+/// hook from before it did has no such file.
+const RESUMED: &str = "resumed";
+/// Names the checkpoint that the job's last restore failed on, once an
+/// older one remains to try.
+const REJECTED: &str = "rejected";
+
+/// Prepare DIR for a new DMTCP job whose hook reports restores.
+pub fn expect_reports(dir: &Path) -> io::Result<()> {
+    crate::queue::publish(dir, RESUMED, b"")
+}
+
+/// Have the next attempt restore the job in DIR from the checkpoint before
+/// the one called NAME.
+pub fn reject(dir: &Path, name: &str) -> io::Result<()> {
+    crate::queue::publish(dir, REJECTED, name.as_bytes())
+}
+
+/// Whether the last restore of the job in DIR rejected its checkpoint.
+pub fn rejected(dir: &Path) -> bool {
+    let record = dir.join(REJECTED).symlink_metadata();
+    record.is_ok_and(|record| record.is_file())
+}
+
+/// The name of the checkpoint that the last restore rejected. Taking it
+/// here means that each further attempt needs a restore that failed anew.
+pub fn take_rejected(dir: &Path) -> io::Result<Option<String>> {
+    match crate::queue::read_job_text(&dir.join(REJECTED)) {
+        Ok(name) => {
+            fs::remove_file(dir.join(REJECTED))?;
+            Ok(Some(name))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 // DMTCP writes one image per process and renames each from a .temp file when complete.
 fn images(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut images = Vec::new();
@@ -158,40 +196,99 @@ pub fn newest(dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(Vec::new())
 }
 
+/// Check that the checkpoint called NAME, which holds IMAGES, can be
+/// restored: that it is intact and not the one REJECTED by the last restore.
+fn usable(name: &str, images: &[PathBuf], rejected: Option<&str>) -> Result<(), String> {
+    if rejected == Some(name) {
+        return Err("could not be restored".into());
+    }
+    intact(images).map_err(|why| format!("is damaged ({why})"))
+}
+
 /// The images to restore the DMTCP job in DIR from: those of the newest
-/// complete checkpoint that is intact, falling back to the one kept before
-/// it. Older hooks wrote every image into DIR itself, where an exited
-/// child's image looks like a live one, so only a single image counts there.
-pub fn restore_point(dir: &Path) -> io::Result<Vec<PathBuf>> {
+/// complete checkpoint that is intact and not REJECTED, falling back to the
+/// one kept before it. Older hooks wrote every image into DIR itself, where
+/// an exited child's image looks like a live one, so only a single image
+/// counts there.
+pub fn restore_point(dir: &Path, rejected: Option<&str>) -> io::Result<Vec<PathBuf>> {
     if !generational(dir)? {
         return Ok(vec![single_image(dir)?]);
     }
-    let mut damaged = None;
+    let mut unusable = None;
     for (number, generation) in generations(dir)?.into_iter().rev() {
         if !complete(&generation)? {
             continue;
         }
         let images = images(&generation)?;
-        match intact(&images) {
+        match usable(&format!("{GENERATION}{number}"), &images, rejected) {
             Ok(()) => {
-                if let Some(why) = damaged {
-                    eprintln!(
-                        "compute: a newer checkpoint is damaged ({why}), \
-                         so the job resumes from generation {number}"
-                    );
+                if unusable.is_some() {
+                    eprintln!("compute: the job resumes from checkpoint generation {number}");
                 }
                 return Ok(images);
             }
             Err(why) => {
-                eprintln!("compute: checkpoint generation {number} is damaged: {why}");
-                damaged.get_or_insert(why);
+                eprintln!("compute: checkpoint generation {number} {why}");
+                unusable.get_or_insert(format!("generation {number} {why}"));
             }
         }
     }
-    Err(io::Error::other(match damaged {
-        Some(why) => format!("no intact checkpoint ({why})"),
+    Err(io::Error::other(match unusable {
+        Some(why) => format!("no usable checkpoint ({why})"),
         None => "no complete checkpoint".into(),
     }))
+}
+
+/// Prepare to count the processes that a restore of the job in DIR brings
+/// back.
+pub fn await_reports(dir: &Path) -> io::Result<()> {
+    if dir.join(RESUMED).symlink_metadata().is_ok() {
+        expect_reports(dir)?;
+    }
+    Ok(())
+}
+
+/// Once a restore of IMAGES in DIR has ended in failure, reject their
+/// checkpoint if DMTCP never brought back every process and an older one
+/// remains to try. A job that ran again failed on its own.
+pub fn judge(dir: &Path, images: &[PathBuf]) -> io::Result<()> {
+    match dir.join(RESUMED).symlink_metadata() {
+        Ok(resumed) if resumed.len() < images.len() as u64 => {}
+        // Without a count, blame the job as before.
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => return Ok(()),
+    }
+    eprintln!("compute: DMTCP could not restore the job from its checkpoint");
+    let Some(checkpoint) = images.first().and_then(|image| image.parent()) else {
+        return Ok(());
+    };
+    let current = dir.join("current");
+    let (name, older) = if checkpoint == current {
+        (current.read_link()?, !previous_pair(dir)?.is_empty())
+    } else {
+        let mut older = false;
+        for (_, generation) in generations(dir)? {
+            if generation == checkpoint {
+                break;
+            }
+            older |= complete(&generation)?;
+        }
+        (checkpoint.file_name().unwrap_or_default().into(), older)
+    };
+    if older {
+        reject(dir, &name.to_string_lossy())?;
+    }
+    Ok(())
+}
+
+/// The images of a paired job's pair before its current one, if any.
+fn previous_pair(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let previous = dir.join(PREVIOUS);
+    if previous.is_dir() {
+        images(&previous)
+    } else {
+        Ok(Vec::new())
+    }
 }
 
 /// Before a restore from the checkpoint holding KEEP, remove every newer or
@@ -506,37 +603,34 @@ impl Snapshots {
     }
 
     /// Put back the working tree of the current pair, and return its images.
-    /// If they are damaged, fall back to the pair before.
-    pub fn restore(&self) -> io::Result<Vec<PathBuf>> {
+    /// If they are damaged or REJECTED, fall back to the pair before.
+    pub fn restore(&self, rejected: Option<&str>) -> io::Result<Vec<PathBuf>> {
         let current = self.dir.join("current");
         let newest = images(&current)?;
         if newest.is_empty() {
             return Err(io::Error::other("no checkpoint image"));
         }
-        if let Err(why) = intact(&newest) {
-            let previous = self.dir.join(PREVIOUS);
-            let older = if previous.is_dir() {
-                images(&previous)?
-            } else {
-                Vec::new()
-            };
+        let slot = current.read_link()?;
+        if let Err(why) = usable(&slot.to_string_lossy(), &newest, rejected) {
+            let older = previous_pair(&self.dir)?;
             if older.is_empty() || intact(&older).is_err() {
-                return Err(io::Error::other(format!("no intact checkpoint ({why})")));
+                return Err(io::Error::other(format!(
+                    "no usable checkpoint (the newest {why})"
+                )));
             }
             eprintln!(
-                "compute: the newest checkpoint is damaged ({why}), \
+                "compute: the newest checkpoint {why}, \
                  so the job resumes from the one before it"
             );
             // Name the previous pair as the free slot and point to it.
-            let damaged = current.read_link()?;
-            let free = if damaged == Path::new("a") { "b" } else { "a" };
-            let slot = self.dir.join(free);
-            if slot.try_exists()? {
-                crate::btrfs::remove(&slot)?;
+            let free = if slot == Path::new("a") { "b" } else { "a" };
+            let target = self.dir.join(free);
+            if target.try_exists()? {
+                crate::btrfs::remove(&target)?;
             }
-            fs::rename(&previous, &slot)?;
+            fs::rename(self.dir.join(PREVIOUS), &target)?;
             crate::queue::repoint(&self.dir, "current", Path::new(free))?;
-            crate::btrfs::remove(&self.dir.join(damaged))?;
+            crate::btrfs::remove(&self.dir.join(slot))?;
         }
         restore_work(&self.dir, &self.work)?;
         images(&current)
@@ -659,7 +753,7 @@ mod tests {
         symlink(generation(1), dir.join("generation-9")).unwrap();
         File::create(dir.join("generation-8")).unwrap();
         assert_eq!(
-            restore_point(&dir).unwrap(),
+            restore_point(&dir, None).unwrap(),
             [
                 generation(1).join("ckpt_sh_1.dmtcp"),
                 generation(1).join("ckpt_sleep_2.dmtcp")
@@ -676,7 +770,7 @@ mod tests {
             generation(2).join("ckpt_sleep_3.dmtcp"),
         )
         .unwrap();
-        let images = restore_point(&dir).unwrap();
+        let images = restore_point(&dir, None).unwrap();
         assert_eq!(
             images,
             [
@@ -702,7 +796,7 @@ mod tests {
         assert!(!generation(10).exists());
         assert!(!dir.join("clock.1.new").exists());
         assert!(dir.join("clock").exists());
-        assert_eq!(restore_point(&dir).unwrap(), images);
+        assert_eq!(restore_point(&dir, None).unwrap(), images);
         assert!(dir.join("generation-9").is_symlink() && generation(1).symlink_metadata().is_err());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -741,18 +835,18 @@ mod tests {
             gzipped(&image(n), &format!("checkpoint {n} ").repeat(1000));
         }
         assert!(intact(&[image(4), image(5)]).is_ok());
-        assert_eq!(restore_point(&dir).unwrap(), [image(5)]);
+        assert_eq!(restore_point(&dir, None).unwrap(), [image(5)]);
         damage(&image(5));
         assert!(intact(&[image(5)]).is_err());
-        assert_eq!(restore_point(&dir).unwrap(), [image(4)]);
+        assert_eq!(restore_point(&dir, None).unwrap(), [image(4)]);
         // The restore removes the damaged checkpoint, which it replaces next.
         tidy(&dir, &image(4)).unwrap();
         assert!(!generation(5).exists() && generation(4).exists());
         damage(&image(4));
-        assert!(restore_point(&dir).is_err());
+        assert!(restore_point(&dir, None).is_err());
         // Uncompressed images go unchecked.
         fs::write(image(4), "plain").unwrap();
-        assert_eq!(restore_point(&dir).unwrap(), [image(4)]);
+        assert_eq!(restore_point(&dir, None).unwrap(), [image(4)]);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -776,14 +870,80 @@ mod tests {
         let snapshots = Snapshots::open(&dir, dir.join("work")).unwrap();
         damage(&dir.join("current/ckpt_python3_1.dmtcp"));
         fs::write(dir.join("work/out"), "later").unwrap();
-        let images = snapshots.restore().unwrap();
+        let images = snapshots.restore(None).unwrap();
         assert_eq!(images, [dir.join("current/ckpt_python3_1.dmtcp")]);
         assert_eq!(fs::read_to_string(dir.join("work/out")).unwrap(), "second");
         assert_ne!(fs::read_link(dir.join("current")).unwrap(), current);
         assert!(!dir.join(PREVIOUS).exists() && !dir.join(&current).exists());
         // Without an intact pair, the restore fails.
         damage(&dir.join("current/ckpt_python3_1.dmtcp"));
-        assert!(snapshots.restore().is_err());
+        assert!(snapshots.restore(None).is_err());
+        drop(snapshots);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_restore_that_never_ran_rejects_its_checkpoint() {
+        let dir = std::env::temp_dir().join(format!("compute-reject-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let images = |n: u32| {
+            ["ckpt_python3_1.dmtcp", "ckpt_sh_2.dmtcp"]
+                .map(|name| dir.join(format!("generation-{n}")).join(name))
+        };
+        for n in [4, 5] {
+            fs::create_dir_all(dir.join(format!("generation-{n}"))).unwrap();
+            for image in images(n) {
+                gzipped(&image, "image");
+            }
+        }
+        // A job from before hooks reported restores takes the blame.
+        await_reports(&dir).unwrap();
+        judge(&dir, &images(5)).unwrap();
+        assert!(!rejected(&dir));
+        expect_reports(&dir).unwrap();
+        // As does one whose processes all came back.
+        fs::write(dir.join(RESUMED), "11").unwrap();
+        judge(&dir, &images(5)).unwrap();
+        assert!(!rejected(&dir));
+        await_reports(&dir).unwrap();
+        fs::write(dir.join(RESUMED), "1").unwrap();
+        judge(&dir, &images(5)).unwrap();
+        assert!(rejected(&dir));
+        let name = take_rejected(&dir).unwrap();
+        assert_eq!(name.as_deref(), Some("generation-5"));
+        assert!(!rejected(&dir) && take_rejected(&dir).unwrap().is_none());
+        assert_eq!(restore_point(&dir, name.as_deref()).unwrap(), images(4));
+        tidy(&dir, &images(4)[0]).unwrap();
+        // Nothing older remains to try after the last one.
+        await_reports(&dir).unwrap();
+        judge(&dir, &images(4)).unwrap();
+        assert!(!rejected(&dir));
+        assert!(restore_point(&dir, Some("generation-4")).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_rejected_pair_falls_back_to_the_pair_before() {
+        let dir = std::env::temp_dir().join(format!("compute-pair-reject-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("work")).unwrap();
+        let image = dir.join("ckpt_python3_1.dmtcp");
+        for text in ["first", "second"] {
+            fs::write(dir.join("work/out"), text).unwrap();
+            fs::remove_file(&image).ok();
+            gzipped(&image, text);
+            Snapshots::save(&dir, &dir.join("work"), std::slice::from_ref(&image)).unwrap();
+        }
+        expect_reports(&dir).unwrap();
+        let snapshots = Snapshots::open(&dir, dir.join("work")).unwrap();
+        for text in ["second", "first"] {
+            let name = take_rejected(&dir).unwrap();
+            let images = snapshots.restore(name.as_deref()).unwrap();
+            assert_eq!(fs::read_to_string(dir.join("work/out")).unwrap(), text);
+            judge(&dir, &images).unwrap();
+        }
+        // The pair before was the last one to try.
+        assert!(!rejected(&dir));
         drop(snapshots);
         fs::remove_dir_all(dir).unwrap();
     }
@@ -813,7 +973,7 @@ mod tests {
         fs::write(dir.join("work/out"), "changed").unwrap();
         assert_eq!(snapshots.pair(), Some(true));
         assert_eq!(fs::read_link(dir.join("current")).unwrap(), slot);
-        let images = snapshots.restore().unwrap();
+        let images = snapshots.restore(None).unwrap();
         assert_eq!(
             images,
             [
