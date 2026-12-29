@@ -3,3 +3,4 @@
 /result-*
 /target
 __pycache__/
+*.local.md

@@ -1,227 +1,298 @@
 # Working on compute
 
-Read README.md and docs/ for usage, then check `git status --short` and
-`git log -6 --oneline`. The user wants small, focused, unsigned commits
-as work progresses. Use `git commit --no-gpg-sign`. Keep CLAUDE.md a
-relative symlink to AGENTS.md. Keep reusable NixOS and Home Manager
-modules in this flake, and host configuration outside it. Keep README.md
-a short introduction and put details in docs/. Name no real hosts outside
-TODO.md.
+Read README.md and docs/ for usage and TODO.md for the roadmap, then check
+`git status --short` and `git log -6 --oneline`.
+
+If AGENTS.local.md or TODO.local.md exists, read it too. Git ignores both.
+They hold what applies to one person's machines and habits, such as host
+names, how to deploy and what has run on real hardware. Keep such notes
+there and out of the repository, which should suit any fleet.
+
+- Keep commits small and focused, and test each before it lands. When
+  behaviour changes, update docs/, src/help.rs, TODO.md and this file in
+  the same commit.
+- Keep README.md a short introduction and put details in docs/. Keep
+  CLAUDE.md a relative symlink to AGENTS.md. Keep reusable NixOS and Home
+  Manager modules in this flake, and host configuration outside it.
+- Prefer general fixes to special cases for a single symptom.
+- Ask before suspending, rebooting or deploying to a real machine, and
+  before commands that reach a whole fleet, such as `compute pause`
+  without --host. If COMPUTE_SCHEDULER is set in your shell, a development
+  build talks to that scheduler and can queue real jobs, so set it to
+  something invalid first.
 
 ## Goals and design
 
-Run arbitrary long computations on spare home machines, with minimal impact
-on foreground compilations, cameras and AI services. Prefer simple Linux
-tools and a small Rust CLI. The user wants transparent checkpointing wherever
-practical and ordinary commands such as `compute status` over SSH.
+Run arbitrary long computations on spare home machines, with minimal
+impact on foreground compilations, cameras and AI services. Prefer simple
+Linux tools and a small Rust CLI, transparent checkpointing wherever
+practical and ordinary commands such as `compute status` over SSH. The
+backend is systemd and SSH, after a trial of HTCondor failed on packaging.
+All client jobs go through one scheduler.
 
-- src/roots.rs registers indirect GC roots in job directories through
-  nix-store and the daemon. Jobs are rooted when stored, since their
-  sandbox hides the daemon.
+### Client and scheduler
+
+- src/client.rs and src/transfer.rs handle client SSH and rsync. Preserve
+  argument boundaries. Submission uses a length-prefixed payload. Clients
+  use COMPUTE_SCHEDULER only. All submissions print a scheduler ID, and
+  --host is a placement constraint.
+- src/help.rs holds a help page for each user command. Give every new
+  command or option one, since `compute help` lists only those pages.
 - src/gate.rs is the forced command for client and dispatch keys. It runs
   only the compute verbs, rsync server paths and nix-daemon --stdio that
   the peer uses, without a shell. Extend it with any new remote command.
-  A running job can swap its tree for a symlink, so never rsync from a
-  live job tree. Snapshots copy through an O_NOFOLLOW handle instead.
-  Without a native Btrfs snapshot, the copy locks the job's freeze file,
-  and its drain freezes the job's cgroup until the lock is released.
-- src/help.rs holds a help page for each user command. Give every new
-  command or option one, since `compute help` lists only those pages.
-- src/client.rs and transfer.rs handle client SSH and rsync.
-  Preserve argument boundaries. Submission uses a length-prefixed payload.
-  Clients use COMPUTE_SCHEDULER only. src/select.rs probes the scheduler inventory.
-  All submissions print a scheduler ID. --host is a placement constraint.
 - src/batch.rs expands arrays and resolves dependencies on the scheduler.
   Hold its lock while listing jobs for dispatch, staging a submission or
-  removing results. A journal protects against dispatching a partial batch.
-  The needs marker pins prerequisite results until the scheduler accepts
-  them. Array elements are ordinary independent jobs after submission.
-- src/queue.rs owns a persistent queue per host. A systemd path unit
-  watches pending links. Publish results before unlinking. Keep uncheckpointed
-  jobs from replaying after an interruption. The queue runs trusted commands
-  as the configured login user. Pause and cancel are marker files, so they
-  need no systemd privileges. A drain becomes a manual pause under the
-  pending lock once its last job leaves. src/supervise.rs makes the drain a child
-  subreaper so that they reach daemonized processes such as DMTCP's
-  coordinator. The drain collects orphans that exit while the job runs,
-  such as DMTCP's image compressors. Jobs can plant symlinks in their own directory, so open
-  job files with open_job_file, replace them with publish and remove
-  trees with btrfs::remove, which works relative to open directories. sshd reads
-  only the module's keys for the dedicated accounts. Preflight stops each
-  checkpointed job once, early, to test a restore through the pause path,
-  and blames a failure soon after that restore on the checkpoint. Its
-  submission field is sent only when set, since older workers reject it.
-- src/landlock.rs confines each queued job's writes to its work, home and
-  progress file, the runtime directory, temporary directories and /dev,
-  and scopes its signals and abstract sockets. The drain enters the
-  ruleset last before exec, after the cgroup move, and picks a CRIU job's
-  PID range first. A checkpointed job's supervisor may write the whole job
-  directory. The job and its engine get a domain that adds only the log
-  and the engine's state, so the job cannot rewrite its command. DMTCP
-  reads its parent's /proc entry, which Landlock hides from a nested
-  domain, so a DMTCP job's supervisor enters the job's domain itself once
-  it has restored the job's tree. A CRIU job's warden enters it too.
-  libcuda names its threads through /proc, and the CUDA checkpoint API
-  finds a process by those threads, so a job may write existing /proc
-  files, but only where /proc hides processes it cannot trace, as with
-  the worker's ProtectProc=invisible. Elsewhere it could change other
-  processes of the queue's user, so /proc stays read-only and GPU parking
-  finds no CUDA. nix/fake-cuda.c checks the names too. Jobs fail without
-  Landlock.
-- src/main.rs launches or resumes DMTCP jobs for the drain through the
-  internal queue-task verb. Every job goes through the queue, so compute
-  never runs one outside the worker sandbox. src/hook.c, loaded into every
-  process of a DMTCP job, puts each checkpoint's images in a generation
-  directory, since image names persist and an exited child's image would
-  otherwise look live. DMTCP renames a generation's images together, so a
-  finished image and no partial one mean a whole set, and DMTCP numbers
-  generations on across restores. src/snapshot.rs restores the newest
-  whole set that passes gzip's check, falling back to the one before,
-  removes newer and partial sets before a restore and retires all but the
-  last two whole sets once a newer one is durable. A checkpoint that its
-  engine cannot restore is rejected, and the drain starts a new attempt
-  from the one before. The hook adds a byte to resumed for each restored
-  process before its threads run, so a job that ran again takes the blame
-  for its own failure. Paired jobs keep the
-  pair before as previous, though a stop can end the supervisor before it
-  renames that pair, so a restore first adopts a slot marked whole. CRIU jobs keep the generation before, with BLAKE2
-  checksums that src/criu.rs checks before a restore. src/compat.rs records
-  the host in each checkpoint and notes in the job log what differs at a
-  restore. It only explains, and never refuses a restore. Jobs started under an older hook still write
-  every image into the job's directory, where several images mean an
-  unrestorable checkpoint. DMTCP syncs compressed images, but compute must
-  sync its own job metadata before launch. DMTCP ends a job whose image it
-  cannot finish, as on a full disk, so a partial image at exit resumes the
-  job from the last one. The coordinator lets the other processes continue
-  without one that died writing its image, so compute ends the job when a
-  partial image outlasts its finished siblings.
-  src/shutdown.rs requests a fresh image before planned stops.
-  An image keeps absolute monotonic deadlines, but the clock restarts at
-  boot. src/hook.c records the job's clocks before each image, and
-  src/clock.rs restores it in user and time namespaces that continue them.
-  The drain sets the offsets before it enters Landlock. For CRIU jobs,
-  compute-keeper's warden records the clocks before each dump, and the
-  keeper starts a restore's warden in a time namespace that continues
-  them. That takes CAP_SYS_ADMIN and CAP_SYS_TIME, which wardens drop.
-  DMTCP can acknowledge a checkpoint before the writer finishes. Wait for
-  publication. It refuses requests during a periodic checkpoint, so retry.
-- src/criu.rs checkpoints queued jobs submitted with --criu, and src/cuda.c
-  moves CUDA state around each dump. The queue service then holds
-  CAP_CHECKPOINT_RESTORE, CAP_SYS_PTRACE, CAP_SYS_ADMIN and CAP_SYS_TIME,
-  but only src/bin/compute-keeper.rs keeps them. It starts the drain as its parent
-  without them, then serves CRIU jobs' supervisors. The drain opens a
-  session over src/keeper.rs's protocol for each supervisor, so a stale
-  reply never reaches the next, as tests/keeper.rs checks. For each job the
-  keeper starts a warden in the job's cgroup and Landlock domain that keeps
-  the capabilities. CRIU must share the job's domain: Landlock allows
-  ptrace only into the same or a nested domain, and the parasite's
-  abstract socket only out to one. The job cannot trace the warden, which
-  holds capabilities it lacks. compute clears every capability at startup.
-  Only dumps keep CAP_SYS_PTRACE, which Yama requires because the job is
-  CRIU's sibling. Restores recreate the job as CRIU's child for the warden,
-  a subreaper, to adopt. The job can rewrite its recorded PID, so the
-  warden dumps only its own live child. A CRIU job's supervisor runs in a
-  Landlock domain of its own, since the job's symlinks could otherwise
-  lead its file operations into other jobs. There /proc hides the job's
-  processes and the CUDA driver refuses its requests, as a GPU experiment
-  showed, so the warden lists and signals the job's processes
-  and runs the CUDA helper. compute refuses a job whose command and records
-  disagree on whether it uses CRIU. CRIU restores image capabilities
-  unchecked, so compute-keeper, run as the pre-resume script, kills
-  restored processes that hold any. Jobs lead their own session and start
-  at a random PID in the upper half of pid_max. A restore needs the same
-  PIDs, which a fresh boot would otherwise have reused.
-- src/hook.c and src/snapshot.rs implement opt-in paired working-tree recovery
-  using a DMTCP RESUME hook, Unix socket and reflink copies. Only managed
-  work directories may be rolled back. Preserve the last complete pair on
-  failure. Logs and external effects can repeat. Check glibc compatibility.
-- nix/nixos.nix defines worker limits, queued jobs and wake targets. Preserve idle CPU scheduling, nice 19, idle I/O, memory limits,
-  GPU isolation and the private network by default. worker.criu.enable grants
-  compute-keeper the capabilities, worker.gpu.enable opens only NVIDIA devices and
-  worker.network.enable shares the host's network. Worker services start
-  from an empty read-only root with only the store, /etc, the system
-  profile, /bin, /usr/bin, the queue and worker.readablePaths. Keep the
-  Nix daemon's socket out, since its builds escape the job's limits.
-  Jobs see no other users' processes.
-  Avoid directives that add a seccomp filter, which CRIU cannot dump.
-  nix/home-manager.nix configures the client.
-- HTCondor was marked broken in the original nixpkgs pin and a scoped linker
-  workaround failed. The current backend uses systemd and SSH. Central
-  scheduling is required for all client jobs. See TODO.md for the wider roadmap.
-- src/resources.rs handles resource requests. src/select.rs compares them
-  with availability before ranking workers. The worker checks admission
-  too. The NixOS worker enforces requested RAM via a delegated cgroup
-  under the service, with the drain in supervisor and the child in workload.
-  Each CPU slot and the optional GPU slot has a separate service.
-  The pending lock protects assignment and job directory locks track
-  running jobs. GPU jobs require --gpu and reserve device zero exclusively
-  among queued jobs.
-- src/nix.rs builds one output or shell profile on the client, copies it
-  via ssh-ng, then registers roots on both hops. Keep Bash and DMTCP on
-  the same nixpkgs pin. Remote store trust is separate from SSH login.
-
-- src/jobs.rs owns job controls, metrics and retention. Retry reuses
-  the working tree. tests/control.rs covers local scheduling and controls.
-- src/scheduler.rs handles durable dispatch. The scheduler owns /var/lib/compute-scheduler.
-  compute-dispatch.service is sandboxed and can write only that directory.
-  Loopback workers also use receipt-checked SSH under a separate account.
-  The scheduler holds jobs until a probed worker can start them. Never
-  reassign a job with an assignment record, unless the worker reports it
-  withdrawn: while draining, after failed starts, or at the scheduler's
-  request once another worker could start it. A job held for five
-  minutes reserves a worker by counting its request there in each pass.
-  The worker removes an
-  unstarted job from its queue under the pending lock before answering a
-  poll, and the scheduler clears the assignment only after that answer. `clean ID` waits for the
-  worker to acknowledge collection, then asks it to remove its copy.
-  With --release-input the scheduler drops its input copy once the worker
-  reports the job running, so retry needs a new submission. Array
-  elements, forks and retries record the job whose original inputs they
-  copy. A worker keeps the first copy it receives of an origin's inputs,
-  and the scheduler asks it to stage that before sending them again.
-  Copies appear whole by rename and are renamed away before removal, so
-  a kept tree is never partial.
-  A worker voids a delivery that never reached its queue, under the
+  removing results. A journal protects against dispatching a partial
+  batch. The needs marker pins prerequisite results until the scheduler
+  accepts them. Array elements are ordinary independent jobs afterwards.
+- src/scheduler.rs handles durable dispatch. The scheduler owns
+  /var/lib/compute-scheduler, the only directory that its sandboxed
+  compute-dispatch.service can write. Workers on the same host also use
+  receipt-checked SSH under a separate account.
+- The scheduler holds jobs until a worker probed by src/select.rs can
+  start them. Never reassign a job with an assignment record, unless the
+  worker reports it withdrawn: while draining, after failed starts, or at
+  the scheduler's request once another worker could start it. The worker
+  removes an unstarted job from its queue under the pending lock before
+  answering a poll, and the scheduler clears the assignment only after
+  that answer. A job held for five minutes reserves a worker by counting
+  its request there in each pass.
+- A worker voids a delivery that never reached its queue, under the
   pending lock, only when its staged input or a partial copy proves the
   delivery came. Otherwise a lost receipt requires investigation. The SSH
   VM covers loss of connectivity before and after dispatch, interrupted
   deliveries, lost withdrawal answers and central result collection.
-  compute-dispatch-keygen.service creates a missing dispatch key as root
-  and keeps it owned by compute-scheduler with mode 0400. Its chown follows
-  symlinks, so it refuses directories that anyone but root can change.
+- `clean ID` waits for the worker to acknowledge collection, then asks it
+  to remove its copy. With --release-input the scheduler drops its input
+  copy once the worker reports the job running, so retry needs a new
+  submission.
+- Array elements, forks and retries record the job whose original inputs
+  they copy. A worker keeps the first copy it receives of an origin's
+  inputs, and the scheduler asks it to stage that before sending them
+  again. Copies appear whole by rename and are renamed away before
+  removal, so a kept tree is never partial.
 - src/offer.rs hands a client's input to the worker on its own host while
   it uploads, over /run/compute-offer. The client passes open files, so
   the worker's account needs no access to its directories. The offer only
   saves a transfer, and the scheduler's copy stays the job's input: the
-  worker renames the offer to the upload's key, so that no other upload can
-  link its files, and rsync links those whose checksums match.
+  worker renames the offer to the upload's key, so that no other upload
+  can link its files, and rsync links those whose checksums match.
+- compute-dispatch-keygen.service creates a missing dispatch key as root
+  and keeps it owned by compute-scheduler with mode 0400. Its chown
+  follows symlinks, so it refuses directories that anyone but root can
+  change.
 
-- src/power.rs returns a worker that compute woke to the state it left.
-  A systemd-sleep hook and a shutdown unit record that state as root in
-  /var/lib/compute-power, with suspend-then-hibernate's phase. src/wake.rs
-  notes each packet on the scheduler and confirms the wake to the worker
-  once it answers, which starts compute-return.service as the queue's
-  user. It returns only after a wake that compute caused, once the queue
-  has been idle for that state's cooldown, and never after anyone logs
-  in, unlocks or uses an unlocked session. Activity at a lock screen only
-  restarts the cooldown. A polkit rule lets that account sleep and
-  power off, but not past another user's blocking inhibitor. Pass no
-  --check-inhibitors, since systemctl's own check refuses whenever anyone
-  else is logged in.
+### The worker's queue
+
+- src/queue.rs owns a persistent queue per host. A systemd path unit
+  watches pending links. Publish results before unlinking. Keep
+  uncheckpointed jobs from replaying after an interruption. Jobs are
+  trusted commands and run as the queue's own account.
+- Pause and cancel are marker files, so they need no systemd privileges.
+  A drain becomes a manual pause under the pending lock once its last job
+  leaves. src/supervise.rs makes the drain a child subreaper so that they
+  reach daemonized processes such as DMTCP's coordinator. The drain also
+  collects orphans that exit while the job runs, such as DMTCP's image
+  compressors. While jobs are pending, compute-queue.path restarts a
+  stopped worker, so a paused drain waits rather than exiting.
+- Jobs can plant symlinks in their own directory, so open job files with
+  open_job_file, replace them with publish and remove trees with
+  btrfs::remove, which works relative to open directories. A running job
+  can swap its tree for a symlink, so never rsync from a live job tree.
+  Snapshots copy through an O_NOFOLLOW handle instead. Without a native
+  Btrfs snapshot, the copy locks the job's freeze file, and its drain
+  freezes the job's cgroup until the lock is released.
+- src/resources.rs handles resource requests, admission and reserves.
+  src/select.rs compares requests with availability before ranking
+  workers, and the worker checks admission too. It enforces requested RAM
+  through a delegated cgroup under the service, with the drain in
+  supervisor and the child in workload. Each CPU slot and the optional
+  GPU slot has a separate service. The pending lock protects assignment,
+  and job directory locks track running jobs. GPU jobs require --gpu and
+  reserve device zero exclusively among queued jobs.
+- src/jobs.rs owns job controls, metrics and retention. Automatic retries
+  reuse the working tree. tests/control.rs covers local scheduling and
+  controls.
+- src/storage.rs budgets disk for requests, images and transfers.
+  src/reclaim.rs removes abandoned uploads, kept inputs and unused offers,
+  and under pressure the copies of jobs whose results are collected.
+  src/btrfs.rs snapshots, copies and removes trees.
+- src/roots.rs registers indirect GC roots in job directories through
+  nix-store and the daemon. Jobs are rooted when stored, since their
+  sandbox hides the daemon.
+- src/nix.rs builds one output or shell profile on the client, copies it
+  via ssh-ng, then registers roots on both hops. Keep Bash and DMTCP on
+  the same nixpkgs pin, and check glibc compatibility when it moves.
+  Remote store trust is separate from SSH login.
+
+### The job sandbox
+
+- src/landlock.rs confines each queued job's writes to its work, home and
+  progress file, the runtime directory, temporary directories and /dev,
+  and scopes its signals and abstract sockets. The drain enters the
+  ruleset last before exec, after the cgroup move, and picks a CRIU job's
+  PID range first. Jobs fail without Landlock.
+- A checkpointed job's supervisor may write the whole job directory. The
+  job and its engine get a domain that adds only the log and the engine's
+  state, so the job cannot rewrite its command. DMTCP reads its parent's
+  /proc entry, which Landlock hides from a nested domain, so a DMTCP
+  job's supervisor enters the job's domain itself once it has restored
+  the job's tree. A CRIU job's warden enters it too.
+- libcuda names its threads through /proc, and the CUDA checkpoint API
+  finds a process by those threads, so a job may write existing /proc
+  files, but only where /proc hides processes it cannot trace, as with
+  the worker's ProtectProc=invisible. Elsewhere it could change other
+  processes of the queue's user, so /proc stays read-only and GPU parking
+  finds no CUDA. nix/fake-cuda.c checks the names too.
+
+### DMTCP checkpoints
+
+- src/main.rs launches or resumes DMTCP jobs for the drain through the
+  internal queue-task verb. Every job goes through the queue, so compute
+  never runs one outside the worker sandbox. DMTCP syncs compressed
+  images, but compute must sync its own job metadata before launch.
+- src/hook.c, loaded into every process of a DMTCP job, puts each
+  checkpoint's images in a generation directory, since image names
+  persist and an exited child's image would otherwise look live. DMTCP
+  renames a generation's images together, so a finished image and no
+  partial one mean a whole set, and DMTCP numbers generations on across
+  restores. Jobs started under an older hook still write every image into
+  the job's directory, where several images mean an unrestorable
+  checkpoint.
+- src/snapshot.rs restores the newest whole set that passes gzip's check,
+  falling back to the one before. It removes newer and partial sets before
+  a restore, and retires all but the last two whole sets once a newer one
+  is durable.
+- With worker.snapshotWork, on by default, it also pairs each image with a
+  copy of the working tree, using a DMTCP RESUME hook, a Unix socket and
+  reflinks or Btrfs snapshots. Roll back only managed work directories.
+  Preserve the last complete pair on failure. Logs and external effects
+  can repeat. The pair before the current one is kept as previous, but a
+  stop can end the supervisor before it renames that pair, so a restore
+  first adopts a free slot marked whole.
+- A checkpoint that its engine cannot restore is rejected, and the drain
+  starts a new attempt from the one before. DMTCP's process becomes the
+  job, so its exit status cannot say which of them failed. The hook
+  therefore adds a byte to resumed for each restored process before its
+  threads run, and a job that ran again takes the blame for its own
+  failure. Jobs started under a hook from before this have no such file
+  and never fall back this way. CRIU's exit status is enough.
+- DMTCP ends a job whose image it cannot finish, as on a full disk, so a
+  partial image at exit resumes the job from the last one. The coordinator
+  lets the other processes continue without one that died writing its
+  image, so compute ends the job when a partial image outlasts its
+  finished siblings.
+- src/shutdown.rs requests a fresh image before planned stops. DMTCP can
+  acknowledge a checkpoint before the writer finishes, so wait for
+  publication. It refuses requests during a periodic checkpoint, so retry.
+- Preflight stops each checkpointed job once, early, to test a restore
+  through the pause path, and blames a failure soon after that restore on
+  the checkpoint. Its submission field is sent only when set, since older
+  workers reject it.
+- An image keeps absolute monotonic deadlines, but the clock restarts at
+  boot. src/hook.c records the job's clocks before each image, and
+  src/clock.rs restores it in user and time namespaces that continue them.
+  The drain sets the offsets before it enters Landlock.
+- src/compat.rs records the host in each checkpoint and notes in the job
+  log what differs at a restore. It only explains, and never refuses one.
+- DMTCP 4.1.1 recreates a missing file at a restore if the job held it
+  open only for writing, and fails if the job was reading it. It treats
+  the end of an image as success, so `mtcp_restart` spins forever on one
+  that was cut short before compression. compute does not notice a restore
+  that hangs.
+
+### CRIU and CUDA
+
+- src/criu.rs checkpoints queued jobs submitted with --criu, and
+  src/cuda.c moves CUDA state around each dump. It keeps the generation
+  before the current one and checks BLAKE2 checksums before a restore.
+- The queue service then holds CAP_CHECKPOINT_RESTORE, CAP_SYS_PTRACE,
+  CAP_SYS_ADMIN and CAP_SYS_TIME, but only src/bin/compute-keeper.rs keeps
+  them. It starts the drain without them, then serves CRIU jobs'
+  supervisors. src/caps.rs clears every capability when compute starts.
+  The drain opens a session over src/keeper.rs's protocol for each
+  supervisor, so a stale reply never reaches the next, as tests/keeper.rs
+  checks.
+- For each job the keeper starts a warden in the job's cgroup and Landlock
+  domain that keeps the capabilities. CRIU must share the job's domain:
+  Landlock allows ptrace only into the same or a nested domain, and the
+  parasite's abstract socket only out to one. The job cannot trace the
+  warden, which holds capabilities it lacks.
+- Only dumps keep CAP_SYS_PTRACE, which Yama requires because the job is
+  CRIU's sibling. Restores recreate the job as CRIU's child for the
+  warden, a subreaper, to adopt. The job can rewrite its recorded PID, so
+  the warden dumps only its own live child.
+- A CRIU job's supervisor runs in a Landlock domain of its own, since the
+  job's symlinks could otherwise lead its file operations into other jobs.
+  There /proc hides the job's processes and the CUDA driver refuses its
+  requests, as a GPU experiment showed, so the warden lists and signals
+  the job's processes and runs the CUDA helper.
+- compute refuses a job whose command and records disagree on whether it
+  uses CRIU. CRIU restores image capabilities unchecked, so
+  compute-keeper, run as the pre-resume script, kills restored processes
+  that hold any.
+- Jobs lead their own session and start at a random PID in the upper half
+  of pid_max. A restore needs the same PIDs, which a fresh boot would
+  otherwise have reused.
+- The warden records the job's clocks before each dump, and the keeper
+  starts a restore's warden in a time namespace that continues them. That
+  takes CAP_SYS_ADMIN and CAP_SYS_TIME, which wardens drop.
+- `compute pause --gpu` parks CUDA state for CRIU and plain jobs. The CRIU
+  supervisor serializes this with periodic and shutdown dumps. Keep the
+  pause marker independent of the monitor in src/pressure.rs.
+- flake.nix patches CRIU to open some directories with O_PATH, so that the
+  job sharing its Landlock domain need not list every directory.
+- DMTCP checkpoints a CUDA process only after the driver moves its state
+  into host memory, and a restarted image cannot restore GPU state. CRIU
+  can. experiments/cuda records the evidence.
+
+### The monitor and power
+
 - src/pressure.rs samples demand, handles persistent mode overrides and
   writes an atomic state file in /run/compute-pressure. The worker reads
   it to adjust workload cpu.max and distinguish full holds from GPU-only
-  auto pauses. Keep manual pauses independent. Missing or stale readings
-  from an enabled monitor cause a hold. A hold for memory alone reports a
-  shortfall, and the drains mark only enough running jobs to free it. src/pressure/gpu.rs reads device
-  zero and uses the workload cgroup to exclude our own tasks from pmon.
-  The collector was sampled on a real desktop GPU. The full control loop with
-  simulated encoder pressure is tested in nix/gpu-test.nix.
+  automatic pauses. Keep manual pauses independent. Missing or stale
+  readings from an enabled monitor cause a hold. A hold for memory alone
+  reports a shortfall, and the drains mark only enough running jobs to
+  free it.
+- src/pressure/gpu.rs reads device zero and uses the workload cgroup to
+  exclude our own tasks from pmon. It was sampled on a real desktop GPU.
+  nix/gpu-test.nix tests the full control loop with simulated encoder
+  pressure.
 - Everything outside compute.slice has priority, and compute's own stalls
   never pause it. worker.automatic.enable alone should give a sensible
   worker: the module defaults every threshold, and src/resources.rs
   derives the RAM and VRAM reserves from the host's totals at runtime.
   Admission and the monitor share those reserves.
+- src/power.rs returns a worker that compute woke to the state it left. A
+  systemd-sleep hook and a shutdown unit record that state as root in
+  /var/lib/compute-power, with suspend-then-hibernate's phase. src/wake.rs
+  notes each packet on the scheduler and confirms the wake to the worker
+  once it answers, which starts compute-return.service as the queue's
+  user.
+- It returns only after a wake that compute caused, once the queue has been
+  idle for that state's cooldown, and never after anyone logs in, unlocks
+  or uses an unlocked session. Activity at a lock screen only restarts the
+  cooldown. A polkit rule lets that account sleep and power off, but not
+  past another user's blocking inhibitor. Pass no --check-inhibitors,
+  since systemctl's own check refuses whenever anyone else is logged in.
+
+### The NixOS and Home Manager modules
+
+- nix/nixos.nix defines the worker and its queued jobs, nix/scheduler.nix
+  the scheduler, its inventory and wake targets, and nix/home-manager.nix
+  the client.
+- Preserve idle CPU scheduling, nice 19, idle I/O, memory limits, GPU
+  isolation and the private network by default. worker.criu.enable grants
+  compute-keeper its capabilities, worker.gpu.enable opens only NVIDIA
+  devices and worker.network.enable shares the host's network.
+- Worker services start from an empty read-only root with only the store,
+  /etc, the system profile, /bin, /usr/bin, the queue and
+  worker.readablePaths. Keep the Nix daemon's socket out, since its builds
+  escape the job's limits. Jobs see no other users' processes. sshd reads
+  only the module's keys for the dedicated accounts.
+- Avoid directives that add a seccomp filter, which CRIU cannot dump.
 
 ## Development and verification
 
@@ -237,65 +308,51 @@ nix flake check
 ```
 
 The flake check builds generated units and the package, whose build runs
-the cargo tests, then boots each nix/*-test.nix with KVM. Run one alone
-with `nix build -L .#checks.x86_64-linux.NAME`. nix/vm-test.nix puts the
-queue on Btrfs and covers path activation, planned stops, a failed
-snapshot, a forced crash and a planned reboot, with a job of two
-processes. nix/ssh-test.nix boots a client and two workers to cover
-staging, fetching and automatic selection over real SSH. It also
-transfers a signed client-only Nix package with an ephemeral test key.
-nix/criu-test.nix enables worker.criu.enable with Yama at 1 and covers
-CRIU jobs without a GPU: capabilities, stops, a crash, a reboot, pause,
-cancel and a tampered image. nix/power-test.nix powers off and suspends
-a guest that compute woke, with an RTC alarm to wake it again, and checks
-that a login keeps it up. nix/local-test.nix runs tests/recovery.py
-and tests/nix.py as an unprivileged user in a guest whose queue takes the
-reflink backend. Nix may warn about the custom homeModules output.
-Evaluate Home Manager separately with the sibling dotfiles input.
+the cargo tests, then boots each nix/*-test.nix with KVM.
+[docs/development.md](docs/development.md#virtual-machine-tests) says what
+each covers and how to run one alone. Nix may warn about the custom
+homeModules output. Evaluate the Home Manager module separately, in
+a configuration that imports it.
 
-Every test must run in the flake check. A test that needs a live host
-is an optional extra, and a VM test covers the same behaviour. The two
-Python tests can also run on a development host against its own kernel,
-filesystem and Nix daemon:
+Every test must run in the flake check. A test that needs a live host is
+an optional extra, and a VM test covers the same behaviour. That includes
+GPU hardware checks and tests/recovery.py's upgrade test, which interrupts
+a job under an earlier build and restores it under the new one.
 
-```sh
-nix build
-python3 tests/nix.py ./result/bin/compute
-python3 tests/recovery.py ./result/bin/compute
-```
+- Give each clone or worktree its own CARGO_TARGET_DIR. With a shared one,
+  cargo takes another tree's tests/*.rs binaries for fresh and runs those.
+- Nix reads the tree when a check starts, and sees a new file only after
+  `git add`. Commit first and pin a long check to the commit, so that later
+  edits cannot change what it tests:
+  `nix build --no-link -L "git+file://$PWD?rev=$(git rev-parse HEAD)#checks.x86_64-linux.vm"`.
+- A failed VM check can leave its output directory in the store. Ask
+  `nix path-info` whether a check has passed, not whether the path exists.
+- The ssh check takes about 15 minutes, power 7, vm 4 and the others about
+  3 each. Everything at once is
+  `nix flake check --max-jobs 3 --keep-going -L`. A change to docs or Nix
+  modules leaves the package, and any check that does not use the module,
+  cached.
+- To repeat one SSH subtest in about a minute, copy the clone, cut
+  nix/ssh-test.nix down to its first subtest and the one you want, then
+  `git add -A` and build the check there. The driver lints the script and
+  rejects unused imports and a variable named log. Building
+  `checks.x86_64-linux.ssh.driver` runs only the lint.
+- `compute pause` from the SSH test's client pauses the workers too. To
+  hold only dispatch, create `paused` in the scheduler's directory.
+- On a host that is itself a deployed worker, tests that drain a queue set
+  COMPUTE_CAPACITY to an empty policy, or the host's monitor holds them.
+- tests/recovery.py needs a short reflink-capable path outside /tmp, by
+  default ~/.cache or COMPUTE_TEST_DIR, a compatible Python runtime, local
+  DMTCP sockets and unprivileged user namespaces. nix develop turns off
+  address randomization, which crashes programs that a DMTCP job runs, so
+  the test turns it back on.
 
-On a host that is itself a deployed worker, tests that drain a queue set
-COMPUTE_CAPACITY to an empty policy, or the host's monitor holds them.
-recovery.py needs a short reflink-capable path outside /tmp, by default
-~/.cache or COMPUTE_TEST_DIR, a compatible Python runtime, local DMTCP
-sockets and unprivileged user namespaces. nix develop turns off address
-randomization, which crashes programs that a DMTCP job runs, so the test
-turns it back on. Given an earlier build as a second argument, it
-interrupts a job under that build and restores it under the first, which
-only a live run can do. GPU hardware checks are extras too.
+## Real hardware
 
-## Follow-up notes
-
-- While jobs are pending, compute-queue.path restarts a stopped worker.
-  A paused drain therefore waits rather than exiting.
-- experiments/cuda records the CUDA and CRIU experiments. Run them with
-  `nix run .#cuda-experiment` on a GPU host. They are not part of flake
-  check. DMTCP checkpoints a CUDA process only after the driver moves its
-  state into host memory, and a restarted image cannot restore GPU state.
-  CRIU restores a CUDA process when it holds CAP_CHECKPOINT_RESTORE and
-  CAP_SYS_PTRACE, and src/criu.rs keeps those safely scoped. The
-  experiment's arms run in a transient unit with ProtectProc=invisible
-  within one boot, not the worker service.
-- `compute pause --gpu` parks CUDA state for CRIU and plain jobs. The
-  CRIU supervisor serializes this with periodic and shutdown dumps. Keep
-  the pause marker independent of the monitor in src/pressure.rs. The
-  optional worker.automatic policy samples PSI and foreground task names.
-  The pause arm needs ProtectProc=invisible, so run it as experiments/cuda
-  describes. `nix/gpu-test.nix` exercises the real queue service across
-  a guest reboot. Flake checks inject a test driver, while
-  `nix run .#gpu-vm -- PCI_ADDRESS` needs a spare NVIDIA GPU already
-  bound to vfio-pci.
-- TODO.md's deployment notes describe the maintainer's hosts and what has
-  been verified on real hardware. Read them before touching a real
-  machine, and coordinate any real suspend, reboot or deployment with the
-  user.
+- `nix run .#cuda-experiment` runs the CUDA and CRIU experiments on a GPU
+  host. Their arms run in a transient unit with ProtectProc=invisible
+  within one boot, not the worker service, as experiments/cuda describes.
+- nix/gpu-test.nix exercises the real queue service across a guest reboot.
+  The flake check injects a test driver, while
+  `nix run .#gpu-vm -- PCI_ADDRESS` needs a spare NVIDIA GPU already bound
+  to vfio-pci.
