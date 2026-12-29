@@ -1,10 +1,11 @@
 # Compute roadmap
 
-The goal is to submit a project from a laptop at university, close the laptop
-and collect results later. Workers should yield to foreground work and retain
-progress through interruptions. All clients submit through one scheduler.
-Checked items are implemented. Examples here describe the intended interface.
-See [README.md](README.md) and [docs/](docs/) for current behaviour and limitations.
+The goal is to submit a project from a laptop, close the laptop and collect
+results later. Workers should yield to foreground work and retain progress
+through interruptions. All clients submit through one scheduler. Checked
+items are implemented. Examples here describe the intended interface. See
+[README.md](README.md) and [docs/](docs/) for current behaviour and
+limitations, and [AGENTS.md](AGENTS.md) for how to work on the code.
 
 ## Target workflow
 
@@ -26,15 +27,38 @@ Checked items track implementation. Hardware validation is tracked separately.
 
 | Order | Next milestone | Where |
 |---:|---|---|
-| 1 | Run CUDA jobs through the deployed keeper on auseklis, then restore one after a real reboot | §8.6 |
-| 2 | Verify a real return to sleep on auseklis after a wake | §6 |
+| 1 | Run CUDA jobs through the deployed keeper, then restore one after a real reboot | §8.6 |
+| 2 | Verify a real return to sleep after a wake | §6 |
 | 3 | Measure desktop and server responsiveness, then tune CPU and GPU responses | §8.4–§8.6 |
+| 4 | Notify about finished and failed jobs, and show counts in Waybar | §9 |
+| 5 | Fetch a result straight from the local worker | §5 |
 
-Real-host steps need someone at the machines, so code work can continue
-between them. The scheduler withdraws unstarted jobs and the worker now
-evicts jobs for memory on its own, and the interruption tests guard both
-against duplicate or lost jobs. Add regression tests with each change. Notifications, power policies, migration and
-workload-specific helpers remain on the broader roadmap below.
+The first three need real hardware and someone beside it, so code work can
+continue between them. The scheduler withdraws unstarted jobs and the
+worker evicts jobs for memory on its own, and the interruption tests guard
+both against duplicate or lost jobs. Add regression tests with each change.
+Power policies, migration and workload-specific helpers remain on the
+broader roadmap below.
+
+## Decisions
+
+Do not reopen these without a new reason.
+
+- **The monitor holds jobs for I/O pressure from any cause**, even when
+  compute's own jobs do little I/O. Gating the hold on compute's I/O rate
+  was too specific to one symptom. The kernel offers no better default:
+  the `none` scheduler, usual on NVMe drives, ignores the jobs' idle I/O
+  class, and iocost with only `enable=1` ignores latency in Linux 6.18.
+  `worker.automatic.io` sets the threshold, or null turns the hold off.
+- **A drain is a transient state** that becomes a manual pause once the
+  worker's started jobs have left.
+- **A woken worker returns to the state it left**, after a cooldown, and
+  only if nobody used it. compute reads idleness from logind rather than
+  from any one desktop's idle daemon.
+- **CRIU's capabilities stay in a small separate helper**, compute-keeper,
+  so that a bug in the drain cannot reach them.
+- **Live tests are extras.** Every behaviour needs a test that the flake
+  check runs.
 
 ## 1. Resource-aware scheduling · very high
 
@@ -96,9 +120,9 @@ Target output with illustrative capacity after reserves and commitments
 
 ```text
 HOST       STATE      CPU FREE/TOTAL   RAM FREE   VRAM FREE   DISK FREE   JOBS
-meness     online          22/24       33.8 GiB     1.4 GiB     300 GiB      1
-auseklis   online          14/16       16.9 GiB     5.7 GiB      40 GiB      1
-laima      draining          1/2        1.0 GiB           -       8 GiB      1
+server     online          22/24       33.8 GiB     1.4 GiB     300 GiB      1
+desktop    online          14/16       16.9 GiB     5.7 GiB      40 GiB      1
+vps        draining          1/2        1.0 GiB           -       8 GiB      1
 ```
 
 The NixOS queue reserves the entire first NVIDIA device for one GPU
@@ -122,10 +146,9 @@ compute submit --package nixpkgs#sage -- sage calculation.sage
 - [x] Retain transferred environments for queued jobs and checkpoint recovery.
 - [x] Configure signing for local builds and verify signed dev shells over SSH in VMs.
 - [x] Verify signed closures end to end on real workers with signing and trust configured through `nix.settings`.
-  On 2026-12-23 a package built and signed on auseklis ran on auseklis,
-  meness and laima through the scheduler.
+  A package built and signed on one host ran on three workers.
 - [x] Restore a DMTCP job across two compute builds with compatible glibc. See tests/recovery.py. Arbitrary glibc upgrades remain unsupported.
-- [ ] Exercise a university project with unpublished changes end to end.
+- [ ] Exercise a real project with unpublished changes end to end.
 
 ## 3. Job management · high
 
@@ -158,7 +181,7 @@ compute clean --older-than 30d
   each CRIU job's sandbox to start, dump and restore the job, so that a bug
   in the drain or a supervisor cannot reach them.
 - [x] Confine CRIU supervisors again, in a Landlock domain of their own.
-  Their wardens signal the job and run the CUDA helper, since on auseklis
+  Their wardens signal the job and run the CUDA helper, since on real hardware
   the driver refused a helper in a sibling domain.
 - [x] Report job-limit and host OOM kills separately and wait for killed
   processes to exit before reusing the slot.
@@ -179,7 +202,7 @@ compute clean --older-than 30d
 
 ```text
 Job             simulation-42
-Worker          auseklis
+Worker          desktop
 Status          running
 Runtime         7h 32m
 CPU time        51h 16m
@@ -218,12 +241,12 @@ of 100 elements each into one 400-job join.
 
 ```mermaid
 flowchart TD
-    A[Laptop] --> M[Persistent queue on meness]
+    A[Laptop] --> M[Persistent queue on the server]
     B[Desktop] --> M
     M --> S{Eligible worker}
-    S --> C[meness]
-    S --> D[auseklis]
-    S --> E[laima]
+    S --> C[Server]
+    S --> D[Desktop]
+    S --> E[VPS]
     M -. Wake-on-LAN .-> D
     D -. Results .-> M
     C -. Results .-> M
@@ -237,7 +260,7 @@ flowchart TD
 
 ```sh
 compute submit --gpu --wake --input . -- python train.py
-compute submit --host auseklis --input . -- ./simulation
+compute submit --host desktop --input . -- ./simulation
 ```
 
 The scheduler uses a timer and a durable assignment per job.
@@ -275,15 +298,12 @@ on the original worker for reconciliation. The SSH VM tests both paths.
   is free. Each runs once on its own worker. A job between retries had
   reported itself queued, so the scheduler asked for a withdrawal the
   worker refused on every pass. It now reports retrying.
-- [x] Exercise maintenance on a real worker. On 2026-12-23 laima drained,
-  checkpointed its DMTCP job when it rebooted into a new build and resumed
-  the job after boot. The job then waited in a sleep it had begun before
-  the reboot, since its image kept an absolute monotonic deadline and the
-  clock restarts at boot. Restored DMTCP jobs now continue their clocks.
-  The repeated test passed the same day. A five-minute job wrote every
-  step once, and its monotonic clock ran on from the previous boot's
-  4,820 seconds while laima had been up for 90. laima also started only
-  its one drain.
+- [x] Exercise maintenance on a real worker. One drained, checkpointed its
+  DMTCP job when it rebooted into a new build and resumed the job after
+  boot, writing every step once. The first run showed that a restored job
+  sat in a sleep it had begun before the reboot, since its image kept an
+  absolute monotonic deadline and the clock restarts at boot. Restored
+  jobs now continue their clocks.
 - [ ] Integrate scheduled updates with draining, checkpointing at the
   shutdown deadline and resuming after boot. Preserve manual pauses and
   report jobs that cannot survive reboot.
@@ -295,23 +315,19 @@ on the original worker for reconciliation. The SSH VM tests both paths.
 - [ ] Add hardware CPU power limits. The current quiet profile limits CPU time.
 - [x] Send a Wake-on-LAN packet through a configured relay.
 - [x] Integrate automatic wake with submission.
-- [x] Verify a real wake cycle. On 2026-12-23 jobs submitted from
-  aizsaule with `--wake` woke auseklis from sleep and from hibernation. From
-  sleep its link was up 2 seconds after resume and the queue started 2
-  seconds later. Hibernation resumes only after someone enters the LUKS
-  passphrase at the console, and auseklis hibernates two hours after it
-  suspends, so only the first two hours allow an unattended wake.
-- [ ] Decide whether auseklis should accept unattended wakes after it
-  hibernates, through a longer `HibernateDelaySec`, TPM2 unlocking or an
-  SSH unlock in the initrd. Each weakens the disk encryption or the power
-  saving, so this is the owner's choice.
+- [x] Verify a real wake cycle. Jobs submitted with `--wake` woke a desktop
+  from sleep and from hibernation. From sleep its queue started 4 seconds
+  after resume. With an encrypted disk, hibernation resumes only after
+  someone enters the passphrase.
 - [x] Track who woke a machine. Only return it to sleep after remote work
   if compute woke it and nobody has started using it. See
   `worker.returnToSleep`, which repeats the operation the machine left
   with and waits longer before deeper states.
-- [ ] Verify a real return to sleep on auseklis. Its desktop session must
-  first report idleness or locking to logind, which hypridle does not do
-  by default.
+- [ ] Verify a real return to sleep on a desktop whose idle daemon sets
+  logind's hints. `journalctl -u compute-return` says why it waits. Check
+  whether the daemon reports activity merely because the machine woke. At
+  a lock screen that only restarts the cooldown, but in an unlocked
+  session it counts as use and keeps the machine up.
 - [x] Offer idle-only execution based on the local seat's logind idle hint.
 - [ ] Add overnight scheduling windows.
 
@@ -336,6 +352,11 @@ on the original worker for reconciliation. The SSH VM tests both paths.
   threads run, and CRIU's exit status covers the whole job, so a job that
   ran again takes the blame for its own failure. A restore that hangs, or
   a job that crashes as soon as it runs again, does not fall back.
+- [ ] Notice a restore that hangs. DMTCP 4.1.1's `mtcp_restart` spins
+  forever on an image that was cut short before compression, which gzip's
+  check cannot see. The preflight then records that the job survived,
+  since it only checks that the process lives. The `resumed` file already
+  tells whether every process came back.
 - [x] Verify integrity and record kernel, driver and environment compatibility.
   gzip's checksum covers DMTCP's images, and CRIU's images carry BLAKE2
   checksums written with them. Each checkpoint records the kernel, NVIDIA
@@ -367,7 +388,7 @@ on the original worker for reconciliation. The SSH VM tests both paths.
   and `nix/vm-test.nix` takes a two-process job through crashes, a failed
   dump and reboots. Jobs started under an older hook still restore only
   with one process.
-- [ ] Capture the DMTCP hang seen on auseklis on 2026-12-22 if it recurs.
+- [ ] Capture a DMTCP hang seen once on a real worker if it recurs.
   A shell loop's forked child stalled as a periodic checkpoint began, and
   the job stopped without failing. Fifteen fast-forking trials with
   one-second checkpoints and six that cycled pause and resume all
@@ -385,7 +406,7 @@ on the original worker for reconciliation. The SSH VM tests both paths.
   backoff and surface permanent restore errors. Test cancellation while
   waiting and successful restoration when memory becomes available.
 - [ ] Verify real CUDA recovery across a guest or host reboot.
-- [ ] Investigate `compute migrate 42 meness`. Move the checkpoint, files and Nix closure and validate CPU features, kernel, PIDs, external resources and GPU compatibility before restoring.
+- [ ] Investigate `compute migrate 42 server`. Move the checkpoint, files and Nix closure and validate CPU features, kernel, PIDs, external resources and GPU compatibility before restoring.
 
 ## 8. Automatic resource management · critical safeguards first
 
@@ -420,19 +441,19 @@ Implemented `compute mode` choices are `unlimited`, `background`, `quiet`, `idle
 
 ### 8.1. Disk space · critical
 
-Phases 1–5 have initial implementations. See [Disk space](docs/resources.md#disk-space)
+Phases 1–5 are implemented. See [Disk space](docs/resources.md#disk-space)
 for the CLI, defaults and Btrfs prerequisites. Keep the reflink path available
 when upgrading old queues. Phases 6 and 7 are future work.
 
 | Phase | Deliverable | Verification |
 |---|---|---|
-| 10 | Monitor usable bytes on the actual queue and scheduler filesystems | Report headroom after reserve in `compute nodes` |
-| 11 | Admit `--disk` requests, budget transfers and checkpoints, pause writers under pressure | Test low space at each boundary and resume after recovery |
-| 12 | Reclaim disposable data automatically | Protect uploads in progress, active jobs, last good pairs and uncollected results |
-| 13 | Native Btrfs work subvolumes, read-only paired snapshots and writable rollback | Test reboot, rotation and deletion in an isolated guest |
-| 14 | Optional kernel-enforced Btrfs quota | Bound storage without enabling quotas on an existing host filesystem automatically |
-| 15 | Investigate incremental process images and compression | Measure physical bytes, dump latency and full restore integrity across generations |
-| 16 | Explore incremental Btrfs send/receive for inputs, results and checkpoint replication | Validate the shared parent, isolate receive privileges, retain rsync fallback and test interrupted transfers |
+| 1 | Monitor usable bytes on the actual queue and scheduler filesystems | Report headroom after reserve in `compute nodes` |
+| 2 | Admit `--disk` requests, budget transfers and checkpoints, pause writers under pressure | Test low space at each boundary and resume after recovery |
+| 3 | Reclaim disposable data automatically | Protect uploads in progress, active jobs, last good pairs and uncollected results |
+| 4 | Native Btrfs work subvolumes, read-only paired snapshots and writable rollback | Test reboot, rotation and deletion in an isolated guest |
+| 5 | Optional kernel-enforced Btrfs quota | Bound storage without enabling quotas on an existing host filesystem automatically |
+| 6 | Investigate incremental process images and compression | Measure physical bytes, dump latency and full restore integrity across generations |
+| 7 | Explore incremental Btrfs send/receive for inputs, results and checkpoint replication | Validate the shared parent, isolate receive privileges, retain rsync fallback and test interrupted transfers |
 
 File snapshots share unchanged extents. Independently written process images
 still need a separate budget. Keep the last published pair until its
@@ -442,7 +463,8 @@ including when both roles share a filesystem.
 - [x] Measure usable space after the reserve on queue, staging, collection,
   fetch and store destinations. Report worker headroom and check requests
   at placement and launch. See `src/storage.rs` and `src/select.rs`.
-- [x] Estimate scratch growth and two memory images from the job request.
+- [x] Estimate scratch growth and three memory images from the job request:
+  the two checkpoints kept and the one being written.
   Check prior image sizes before managed dumps, suspend writers under
   pressure and abort a receiving rsync if the destination crosses its margin.
 - [x] Reclaim stale uploads with receiver locks and discard redundant copies
@@ -464,14 +486,10 @@ including when both roles share a filesystem.
 - [x] Inject exhaustion during collection. The SSH VM test fills the
   scheduler's disk before and then during a copy. Collection resumes once
   there is room, without rerunning the job.
-- [ ] Reclaim abandoned partial checkpoint generations after a crash. Never
-  delete the published pair or use age alone to classify in-flight writes.
-- [x] Make room on auseklis before large runs. The queue shares the root
-  filesystem, which was 95% full on 2026-12-23 with 27 GB free, so the
-  worker advertised 18 GiB after its 8 GiB reserve. Later that day it had
-  51 GB free and advertised 42.8 GiB. The separate data volume was also
-  nearly full at an earlier check. Recheck free space before moving the
-  queue.
+- [x] Reclaim abandoned partial checkpoint generations after a crash. A
+  restore removes newer and partial DMTCP generations first, and CRIU's
+  supervisor removes them when it starts and after each dump. A job that
+  never resumes keeps its partial images until it is cleaned.
 
 ### 8.2. Host RAM for GPU parking and checkpoints · critical
 
@@ -515,13 +533,13 @@ including when both roles share a filesystem.
   demand. React to sudden VRAM loss before the next averaged decision.
 - [ ] Handle missing or misleading per-process readings. Test a decoder
   busy at the device level while individual process counters report zero.
-  Avoid pausing a job solely because of its own utilization. On auseklis,
+  Avoid pausing a job solely because of its own utilization. On one desktop,
   104 of 138 external-GPU parks in one day logged a device utilization
   below the summed SM of desktop processes, for example 2% against 46%.
   The external estimate is now capped at the device's utilization.
 - [ ] Validate CUDA parking and video workloads separately. Measure
   service latency before adding optional health signals or coordinating
-  Ollama model loading. Start with the existing resident model.
+  with a model server's loading. Start with a model that stays resident.
 
 ### 8.6. Verification
 
@@ -529,26 +547,22 @@ including when both roles share a filesystem.
   parking, resume and guest reboot in VM tests. Cover reservation accounting
   and short GPU spikes in unit tests. Exercise cleanup, OOM reporting and
   draining in the SSH VM suite.
-- [x] Demonstrate real CUDA parking and same-boot checkpoint recovery on
-  auseklis using a transient unit.
-- [x] Run DMTCP jobs through a checkpoint, pause and restore on auseklis,
-  meness and laima with the deployed services, and CRIU jobs on the first
-  two. Each produced its output exactly once.
-- [ ] Compare idle and loaded runs on auseklis. Record compilation time,
+- [x] Demonstrate real CUDA parking and same-boot checkpoint recovery in a
+  transient unit. See [experiments/cuda](experiments/cuda/README.md).
+- [x] Run DMTCP and CRIU jobs through a checkpoint, pause and restore with
+  the deployed services. Each produced its output exactly once.
+- [ ] Compare idle and loaded runs on a desktop. Record compilation time,
   desktop or game responsiveness, time to release VRAM and resume latency.
-  Over 22 hours on 2026-12-23 its monitor let jobs run 71% of the time,
+  Over 22 hours on one desktop the monitor let jobs run 71% of the time,
   parked for external GPU use 11%, held for I/O pressure 10%, throttled
   7% and held for CPU pressure 2%. A park also limits CPU jobs to 25% and
   starts no further CPU jobs.
-- [ ] On meness, compare Frigate dropped frames, decoder load and Ollama
-  response latency with and without CPU and GPU jobs during camera events.
-  Record peak RAM, VRAM, disk usage and any failed allocations.
-- [ ] Repeat the CUDA experiment's compute arm and `pause --gpu` on
-  auseklis with the deployed worker, now that compute-keeper's warden runs
-  the CUDA helper and restores into a time namespace. On 2026-12-24 the
-  arms passed in a transient unit after jobs regained write access to
-  their own `/proc` entries, which libcuda needs to name its threads.
-  They passed again with the patched CRIU and the narrower job domain.
+- [ ] On a server that also runs cameras and a model server, compare
+  dropped frames, decoder load and response latency with and without CPU
+  and GPU jobs. Record peak RAM, VRAM, disk usage and failed allocations.
+- [ ] Repeat the CUDA experiment's compute arm and `pause --gpu` with the
+  deployed worker, now that compute-keeper's warden runs the CUDA helper
+  and restores into a time namespace. Both pass in a transient unit.
 - [ ] Run the actual worker service with its device restrictions through
   a real GPU reboot and restore. Check for lost or repeated output.
   Keep these results separate from simulated-driver VM coverage.
@@ -590,41 +604,3 @@ Keep old queues recoverable and leave quota provisioning explicit.
   directories, without following links, and deletes native subvolumes by
   name within their parent. Cargo tests cover planted links, a FIFO and a
   swapped directory, and the Btrfs VM covers native subvolumes.
-
-## Deployment notes
-
-The maintainer's fleet, kept here rather than in the general docs. The
-hosts are configured from the sibling dotfiles repository in
-~/Documents/repositories.
-
-- meness is a custom-built always-on server and the scheduler. Its
-  dotfiles README hardware description is stale. The SSH alias targets
-  172.16.1.100 and uses admin with a hardware-backed key, which meness
-  rejects for noninteractive authentication. Keep the GPU available for
-  Frigate and AI. Selection probes use BatchMode, so a key that prompts
-  for a PIN makes a worker look unreachable. Check this before relying on
-  automatic placement.
-- auseklis is the desktop and a deployed worker. Its LAN interface, lan0,
-  reports `Supports Wake-on: pumbg` and `Wake-on: g`. On 2026-12-23
-  `--wake` woke it from sleep and from hibernation, which waits for the
-  LUKS passphrase. It hibernates two hours after suspending. Tailscale
-  was stopped on the desktop. A relay on meness can broadcast on the LAN.
-  Its only GPU is its boot adapter, so `nix run .#gpu-vm` cannot use it.
-- laima is a one-CPU VPS worker. aizsaule is a client-only laptop that
-  uses the OPNsense subnet route. Verify connectivity and SSH aliases
-  before assuming access.
-- meness and auseklis use impermanence and persist their compute state
-  directories with mode 0700 and the right owner.
-- CRIU restored a CUDA process on auseklis when the user granted a
-  transient unit CAP_CHECKPOINT_RESTORE and CAP_SYS_PTRACE. The user
-  accepted this route if it stays safely scoped. The experiment's compute
-  arm passed there: the real queue stopped, killed and restored the CUDA
-  counter, which printed every step once. On 2026-12-24 it passed again
-  through compute-keeper, its warden, the warden's CUDA helper and a time
-  namespace, as did the pause arm with zero job capabilities and no disk
-  image. Both passed again with the patched CRIU and the narrower job
-  domain. Those runs used a transient unit within one boot, not the
-  worker service, so a GPU restore after a real reboot is untested.
-- Signing and offline activation were verified in VMs. The SSH VM test
-  covers the client against real OpenSSH and rsync, but the real hosts'
-  hardware-backed keys remain unverified there.
