@@ -3,7 +3,8 @@
 //! sshd runs `compute ssh-gate ROLE` for every login with such a key and
 //! passes the requested command in SSH_ORIGINAL_COMMAND. Only the compute
 //! commands the peer uses, rsync's server confined to upload and result
-//! paths, and the Nix daemon run. None of them reach a shell.
+//! paths, and the Nix daemon run. None of them reach a shell. A key with
+//! the role `events` may only read the scheduler's events.
 use std::env;
 use std::error::Error;
 use std::os::unix::process::CommandExt;
@@ -100,6 +101,18 @@ fn rsync_allowed(args: &[&str], root: &str) -> bool {
 /// Run the command a scheduler (ROLE worker) or client (ROLE scheduler)
 /// requested, if it is one they need.
 pub fn serve(role: &str) -> Result<()> {
+    if role == "events" {
+        let requested = env::var("SSH_ORIGINAL_COMMAND").unwrap_or_default();
+        let ["compute", "scheduler", "events", rest @ ..] = &words(&requested)[..] else {
+            return Err("this key can only follow compute events".into());
+        };
+        let mut command = Command::new(env::current_exe()?);
+        return Err(command
+            .args(["scheduler", "events"])
+            .args(rest)
+            .exec()
+            .into());
+    }
     let (root, verbs): (&str, &[&str]) = match role {
         "worker" => (
             queue::DEFAULT_ROOT,

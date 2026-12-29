@@ -106,6 +106,26 @@ SSH multiplexing enabled, run `compute status` first to open one. Once
 submit has printed an ID, the scheduler uses its own dispatch key and the
 client can disconnect.
 
+A service that runs [`compute events --exec`](jobs.md#events-and-notifications)
+has nobody there to touch a hardware key or type a passphrase, and it never
+shares another command's connection. Give it a key of its own on the client,
+such as one from `ssh-keygen -t ed25519 -N "" -f ~/.ssh/compute-events`, and
+list its public half in `scheduler.eventKeys`. That key can read events and
+nothing else. Add an SSH alias that uses it:
+
+```nix
+programs.ssh.settings.compute-events = {
+  HostName = "server.example.org";
+  User = "compute-scheduler";
+  IdentityFile = "~/.ssh/compute-events";
+  IdentitiesOnly = true;
+};
+```
+
+`COMPUTE_SCHEDULER=compute-events compute events --exec COMMAND` then
+follows events unattended. A client key that needs nobody present works as
+well.
+
 ## Persistent state
 
 On machines with an ephemeral root, persist these directories, each with
@@ -149,6 +169,7 @@ described in [managing workers](workers.md#automatic-resource-management).
 | `storage.reserveMiB` | null (5%, 64 MiB to 8 GiB) | Free space to keep on each filesystem compute writes |
 | `scheduler.enable` | false | Run the scheduler |
 | `scheduler.authorizedKeys` | `[ ]` | Client keys allowed to log in |
+| `scheduler.eventKeys` | `[ ]` | Keys that can only read [events](jobs.md#events-and-notifications) |
 | `scheduler.identityFile` | | The dispatch key, generated if missing |
 | `scheduler.identityType` | `"ed25519"` | Key type for a generated dispatch key |
 | `scheduler.workers.NAME` | | `hostName`, `port`, `user`, `local`, `publicKey` and `wake` for each worker |

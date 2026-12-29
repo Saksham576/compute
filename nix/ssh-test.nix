@@ -86,6 +86,7 @@ pkgs.testers.runNixOSTest {
       services.compute.scheduler = {
         enable = true;
         authorizedKeys = [ keys.snakeOilPublicKey ];
+        eventKeys = [ keys.snakeOilEd25519PublicKey ];
         identityFile = "/run/dispatch-key";
         workers = {
           worker1 = {
@@ -1059,6 +1060,16 @@ pkgs.testers.runNixOSTest {
                         "rsync --server --sender -ltpre.iLsfxCIvu . /etc/"]:
             client.fail(f"su -l alice -c {shlex.quote('ssh -T worker1 ' + command)} < /dev/null")
         client.fail("su -l alice -c 'rsync worker1:/etc/hostname /tmp/stolen' < /dev/null")
+        # A key for events reads those and nothing else.
+        client.succeed(
+            "install -o alice -m 600 ${keys.snakeOilEd25519PrivateKey} /home/alice/.ssh/events"
+        )
+        limited = "ssh -T -i .ssh/events -o IdentitiesOnly=yes worker1"
+        t.assertIn("finished", alice(f"{limited} compute scheduler events --json"))
+        for command in ["", "true", "compute scheduler status", "compute scheduler", "nix-daemon --stdio",
+                        "compute scheduler events --exec id", "compute scheduler-space",
+                        f"rsync --server --sender -ltpre.iLsfxCIvu . {central}/{job}/work/"]:
+            client.fail(f"su -l alice -c {shlex.quote(f'{limited} {command}')} < /dev/null")
         dispatch = "runuser -u compute-scheduler -- ssh -F /etc/compute/ssh_config"
         worker1.fail(f"{dispatch} worker2 true < /dev/null")
         worker1.fail(f"{dispatch} worker2 rsync --server --sender -ltpre.iLsfxCIvu . /etc/ < /dev/null")

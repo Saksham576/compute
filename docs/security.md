@@ -9,16 +9,17 @@ damage. It is not designed to contain a hostile user.
 | Holder | Can |
 |---|---|
 | A client key in `scheduler.authorizedKeys` | Submit jobs, which run arbitrary code as the worker account on every worker, and control or delete any job |
+| A key in `scheduler.eventKeys` | Read the scheduler's events, which describe jobs and workers, and nothing else |
 | The scheduler's dispatch key | Deliver, control and collect jobs, and copy Nix closures, on every worker that lists it |
 | A running job | Write only inside its own directory, as below |
 
 The module creates two dedicated accounts, `compute-scheduler` and
 `compute-worker`. sshd reads their authorized keys only from the module's
 options, never from their home directories, which jobs and transfers can
-write. Both keys use OpenSSH's `restrict` option, and both accounts have
-a forced command, `compute ssh-gate`, which runs only the compute verbs,
-rsync paths and `nix-daemon --stdio` that the peer needs. Neither opens a
-shell, and arguments travel as data rather than through one.
+write. Every key has OpenSSH's `restrict` option and a forced command,
+`compute ssh-gate`, which runs only the compute verbs, rsync paths and
+`nix-daemon --stdio` that its holder needs. None opens a shell, and
+arguments travel as data rather than through one.
 
 Store paths copied to the scheduler and workers must still satisfy their
 Nix trust policy, which compute leaves alone. See

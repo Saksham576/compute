@@ -14,6 +14,10 @@ let
     lib.concatMapStrings (n: "${n} ${cfg.workers.${n}.publicKey}\n") names
   );
   ssh = "-F /etc/compute/ssh_config";
+  # A key that runs only what ROLE may.
+  gated =
+    role: key:
+    ''restrict,command="${lib.getExe' config.services.compute.package "compute"} ssh-gate ${role}" ${key}'';
 in
 {
   options.services.compute.scheduler = {
@@ -22,6 +26,11 @@ in
       type = types.listOf types.str;
       default = [ ];
       description = "Trusted client SSH public keys.";
+    };
+    eventKeys = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      description = "SSH public keys that can only read events, for clients that follow them unattended.";
     };
     identityFile = mkOption {
       type = types.strMatching "/[^[:space:]]+";
@@ -111,10 +120,8 @@ in
       homeMode = "0700";
       shell = pkgs.bashInteractive;
       # Client keys submit and manage jobs and transfer files, nothing else.
-      openssh.authorizedKeys.keys = map (
-        k:
-        ''restrict,command="${lib.getExe' config.services.compute.package "compute"} ssh-gate scheduler" ${k}''
-      ) cfg.authorizedKeys;
+      openssh.authorizedKeys.keys =
+        map (gated "scheduler") cfg.authorizedKeys ++ map (gated "events") cfg.eventKeys;
     };
     # Only the module's keys open this account. Commands run over SSH can
     # write to its home, where sshd would otherwise also look for keys.
