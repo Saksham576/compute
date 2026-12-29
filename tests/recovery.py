@@ -1,5 +1,6 @@
 """Exercise the packaged DMTCP hook on a reflink-capable filesystem."""
 
+import argparse
 import ctypes
 import os
 from pathlib import Path
@@ -412,7 +413,29 @@ def test_memory_eviction(executable, root):
         del os.environ[key]
 
 
+TESTS = [
+    test_recovery,
+    test_clocks,
+    test_child_processes,
+    test_failed_dump,
+    test_unpaired_checkpoint,
+    test_unrestorable_checkpoint,
+    test_lost_child_image,
+    test_memory_eviction,
+]
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("compute", help="the build to test")
+    parser.add_argument("previous", nargs="?", help="an earlier build to interrupt a job under")
+    parser.add_argument(
+        "--only",
+        action="append",
+        choices=[test.__name__ for test in TESTS],
+        help="run just this test (repeatable)",
+    )
+    args = parser.parse_args()
     # nix develop turns off address space randomization, without which a
     # program that a DMTCP job runs crashes as it starts. Workers keep it.
     libc = ctypes.CDLL(None)
@@ -421,19 +444,12 @@ if __name__ == "__main__":
     # it. Snapshots need a reflink-capable filesystem.
     base = os.environ.get("COMPUTE_TEST_DIR") or os.path.expanduser("~/.cache")
     os.environ.pop("TMPDIR", None)
-    with tempfile.TemporaryDirectory(dir=base, prefix="compute-") as tmp:
-        test_recovery(sys.argv[1], Path(tmp), *sys.argv[2:])
-    with tempfile.TemporaryDirectory(dir=base, prefix="compute-") as tmp:
-        test_clocks(sys.argv[1], Path(tmp))
-    with tempfile.TemporaryDirectory(dir=base, prefix="compute-") as tmp:
-        test_child_processes(sys.argv[1], Path(tmp))
-    with tempfile.TemporaryDirectory(dir=base, prefix="compute-") as tmp:
-        test_failed_dump(sys.argv[1], Path(tmp))
-    with tempfile.TemporaryDirectory(dir=base, prefix="compute-") as tmp:
-        test_unpaired_checkpoint(sys.argv[1], Path(tmp))
-    with tempfile.TemporaryDirectory(dir=base, prefix="compute-") as tmp:
-        test_unrestorable_checkpoint(sys.argv[1], Path(tmp))
-    with tempfile.TemporaryDirectory(dir=base, prefix="compute-") as tmp:
-        test_lost_child_image(sys.argv[1], Path(tmp))
-    with tempfile.TemporaryDirectory(dir=base, prefix="compute-") as tmp:
-        test_memory_eviction(sys.argv[1], Path(tmp))
+    for test in TESTS:
+        if args.only and test.__name__ not in args.only:
+            continue
+        with tempfile.TemporaryDirectory(dir=base, prefix="compute-") as tmp:
+            if test is test_recovery and args.previous:
+                test(args.compute, Path(tmp), args.previous)
+            else:
+                test(args.compute, Path(tmp))
+        print(test.__name__, "passed", flush=True)
