@@ -125,7 +125,7 @@ pkgs.testers.runNixOSTest {
     def shown():
         # The newest comes first.
         return [
-            (n["app_name"], n["urgency"], n["summary"], n["body"])
+            (n["app_name"], n["urgency"], n["app_icon"], n["summary"], n["body"])
             for n in json.loads(user("makoctl list -j"))
         ]
 
@@ -136,7 +136,8 @@ pkgs.testers.runNixOSTest {
 
     def settle(jobs):
         # Wait until the service has handled every event of these jobs.
-        alice(f"compute wait {' '.join(jobs)} || true")
+        if jobs:
+            alice(f"compute wait {' '.join(jobs)} || true")
         last = machine.succeed("ls /var/lib/compute-scheduler/events | tail -1").strip()
         machine.wait_until_succeeds(f"grep -qx {last} {position}", timeout=60)
 
@@ -166,9 +167,10 @@ pkgs.testers.runNixOSTest {
         settle(jobs)
         t.assertEqual(3, len(alice("compute events").splitlines()))
         good, bad = sorted(shown(), key=lambda n: n[1], reverse=True)
-        t.assertEqual(("compute", "normal", "sh -c test 1 -lt 2 && exit 0 completed"), good[:3])
-        t.assertEqual(("compute", "critical", "bad failed"), bad[:3])
-        t.assertRegex(bad[3], rf"^failed \(exit status: 3\), on machine, after \d+s, {jobs[2]}$")
+        title = "sh -c test 1 -lt 2 && exit 0 completed"
+        t.assertEqual(("compute", "normal", "dialog-information", title), good[:4])
+        t.assertEqual(("compute", "critical", "dialog-error", "bad failed"), bad[:4])
+        t.assertRegex(bad[4], rf"^failed \(exit status: 3\), on machine, after \d+s, {jobs[2]}$")
 
     with subtest("a job that finishes while nobody is logged in shows one later"):
         user("makoctl dismiss --all")
@@ -179,18 +181,41 @@ pkgs.testers.runNixOSTest {
         user("systemctl --user start desktop.target")
         settle(late)
         t.assertEqual(
-            [("compute", "normal", "late completed", f"2 completed, {late[0]}")], shown()
+            [("compute", "normal", "dialog-information", "late completed", f"2 completed, {late[0]}")],
+            shown(),
         )
+
+    with subtest("a worker out of reach for a while is a warning, and its return is news"):
+        user("makoctl dismiss --all")
+        hold = "sh -c 'while ! test -e finish; do sleep 1; done'"
+        held = submit(f"--notify --name held -- {hold}")
+        machine.wait_until_succeeds(f"test -e /var/lib/compute-queue/{held}/started", timeout=60)
+        # The scheduler's key opens only the worker, so events still arrive.
+        machine.succeed("mv /run/dispatch-key /run/kept-key")
+        machine.wait_until_succeeds("test -e /var/lib/compute-scheduler/unreachable/machine", timeout=30)
+        machine.succeed("touch -d '-5 min' /var/lib/compute-scheduler/unreachable/machine")
+        machine.wait_until_succeeds("grep -q notified /var/lib/compute-scheduler/unreachable/machine", timeout=30)
+        settle([])
+        lost = ("compute", "normal", "dialog-warning", "machine is out of reach", "it holds 1 unfinished job")
+        t.assertEqual([lost], shown())
+        machine.succeed("mv /run/kept-key /run/dispatch-key")
+        machine.wait_until_fails("test -e /var/lib/compute-scheduler/unreachable/machine", timeout=30)
+        settle([])
+        back = ("compute", "normal", "dialog-information", "machine is back", "it holds 1 unfinished job")
+        t.assertEqual([back, lost], shown())
+        machine.succeed(f"touch /var/lib/compute-queue/{held}/work/finish")
+        alice(f"compute wait {held}")
 
     with subtest("text from an event is never taken for markup"):
         user("makoctl dismiss --all")
         text = shlex.quote("a <b>&amp; 'c'")
         user(
-            "COMPUTE_EVENT=worker-lost COMPUTE_EVENT_NOTIFY=1"
+            "COMPUTE_EVENT=finished COMPUTE_EVENT_STATE=failed COMPUTE_EVENT_NOTIFY=1"
             f" COMPUTE_EVENT_TITLE={text} COMPUTE_EVENT_TEXT={text} ${notify}"
         )
         t.assertEqual(
-            [("compute", "critical", "a <b>&amp; 'c'", "a &lt;b&gt;&amp;amp; 'c'")], shown()
+            [("compute", "critical", "dialog-error", "a <b>&amp; 'c'", "a &lt;b&gt;&amp;amp; 'c'")],
+            shown(),
         )
   '';
 }

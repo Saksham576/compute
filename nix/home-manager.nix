@@ -18,15 +18,19 @@ let
       if [ "$COMPUTE_EVENT_NOTIFY" != 1 ]; then
         exit
       fi
+      # Icons that the freedesktop naming specification gives every theme. A
+      # lost worker keeps its jobs, so it needs nobody at once.
       case "$COMPUTE_EVENT:''${COMPUTE_EVENT_STATE-}" in
-        *:completed | worker-back:*) urgency=normal ;;
-        *) urgency=critical ;;
+        *:completed | *:cancelled | worker-back:*) urgency=normal icon=dialog-information ;;
+        worker-lost:*) urgency=normal icon=dialog-warning ;;
+        *) urgency=critical icon=dialog-error ;;
       esac
       # The body may hold markup, and the title may not.
       text=''${COMPUTE_EVENT_TEXT//&/'&amp;'}
       text=''${text//</'&lt;'}
       text=''${text//>/'&gt;'}
-      exec notify-send --app-name=compute --urgency="$urgency" -- "$COMPUTE_EVENT_TITLE" "$text"
+      exec notify-send --app-name=compute --urgency="$urgency" --icon="$icon" \
+        -- "$COMPUTE_EVENT_TITLE" "$text"
     '';
   };
 in
