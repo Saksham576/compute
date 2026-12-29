@@ -91,7 +91,10 @@ org.freedesktop.login1.Session SetIdleHint b true`. A session that
 reports neither keeps the worker awake. logind takes these hints only
 from graphical sessions, and calls a text console idle only when
 `IdleAction` or `StopIdleSessionSec` is set in logind.conf, so a console
-login left open otherwise keeps the worker awake too.
+login left open otherwise keeps the worker awake too. The journal of
+`compute-return.service` says what the worker is waiting for. A desktop
+that went to sleep unlocked is also unlocked after a wake, so lock it
+first.
 
 The return runs as the worker's account, which a polkit rule allows to
 suspend, hibernate and power off. It never overrides another user's

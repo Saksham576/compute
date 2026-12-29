@@ -53,7 +53,8 @@ resumes from the checkpoint before, with its files, and the job's log
 says so. The same happens if DMTCP or CRIU cannot restore the newest,
 for example because a file that the job had open in `/tmp` is gone. A job
 that runs again after a restore and then fails has failed by itself, so
-it does not go back to an older checkpoint.
+it does not go back to an older checkpoint. compute does not detect a
+restore that hangs, so cancel such a job.
 
 Each checkpoint also records the kernel, NVIDIA driver, CPU features and
 compute build that wrote it. A restore notes in the job's log whatever

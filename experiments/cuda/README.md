@@ -59,9 +59,9 @@ and PID namespace, where Yama applies in the same way.
 ## Other findings
 
 - While suspended, the process holds no `/dev/nvidia*` descriptors or
-  mappings and no GPU memory. Resuming in place works. A future pause could
-  use this to free the GPU for other services without killing a job.
-  It needs no checkpoint at all.
+  mappings and no GPU memory. Resuming in place works. `compute pause --gpu`
+  uses this to free the GPU for other services without killing a job. It
+  needs no checkpoint at all.
 - DMTCP's dlopen wrapper searches libdmtcp's RUNPATH, not the program's, so
   `dlopen("libcuda.so.1")` fails under DMTCP. `run.py` sets
   `LD_LIBRARY_PATH=/run/opengl-driver/lib`.
@@ -143,9 +143,10 @@ Integrating it found more constraints:
 ## What remains
 
 The CRIU route works for a single CUDA process. A worker that offers it
-must grant the queue service these two capabilities, so it is opt-in per
-worker and per job. The residual risk is CRIU's dump, which holds
-CAP_SYS_PTRACE while it parses state from the job it is dumping.
+must grant the queue service these two capabilities, and the two that
+continue a restored job's clocks, so it is opt-in per worker and per job.
+The residual risk is CRIU's dump, which holds CAP_SYS_PTRACE while it
+parses state from the job it is dumping.
 
 Both GPU runs restored within one boot, from a transient unit rather than
 the worker service. A GPU restore after a real reboot is untested.

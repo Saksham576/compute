@@ -161,8 +161,11 @@ first checkpoint fails, or after three failed dumps without a newer
 image.
 
 Every five minutes the scheduler and workers remove abandoned uploads
-older than a day. Under disk pressure they also remove working trees and
-checkpoints of jobs whose results are safely collected.
+older than a day. Workers also drop inputs kept for jobs that share them,
+an hour after their last use, and [copies offered by local
+clients](jobs.md#inputs-and-outputs) after a day. Under disk pressure both
+of these go at once. If space is still short, working trees and
+checkpoints of jobs whose results are safely collected go too.
 
 ### Btrfs storage
 

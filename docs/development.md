@@ -20,14 +20,21 @@ optional extras.
 |---|---|
 | `src/main.rs`, `src/help.rs` | Command dispatch and help |
 | `src/client.rs`, `src/transfer.rs` | The client's SSH and rsync |
+| `src/nix.rs`, `src/roots.rs` | Nix environments and garbage collector roots |
+| `src/offer.rs` | Inputs handed to a worker on the client's own host |
 | `src/scheduler.rs`, `src/select.rs`, `src/batch.rs` | Dispatch, placement, arrays and dependencies |
-| `src/queue.rs`, `src/jobs.rs` | The worker's queue, its supervisor and job controls |
-| `src/snapshot.rs`, `src/criu.rs`, `src/hook.c`, `src/cuda.c` | DMTCP and CRIU checkpoints |
-| `src/bin/compute-keeper.rs`, `src/keeper.rs` | The CRIU helper that holds capabilities |
+| `src/queue.rs`, `src/supervise.rs`, `src/jobs.rs` | The worker's queue, its processes, job records and controls |
+| `src/resources.rs`, `src/storage.rs`, `src/reclaim.rs`, `src/btrfs.rs` | Admission, disk budgets, cleanup and job trees |
+| `src/snapshot.rs`, `src/hook.c`, `src/shutdown.rs` | DMTCP checkpoints, their paired files and planned stops |
+| `src/criu.rs`, `src/cuda.c` | CRIU checkpoints and CUDA state |
+| `src/clock.rs`, `src/compat.rs` | A restored job's clocks, and what changed on its host |
+| `src/bin/compute-keeper.rs`, `src/keeper.rs`, `src/caps.rs` | The CRIU helper that holds capabilities |
 | `src/landlock.rs`, `src/gate.rs` | The job sandbox and the SSH forced command |
-| `src/pressure.rs`, `src/resources.rs` | The resource monitor and admission |
+| `src/pressure.rs`, `src/pressure/gpu.rs` | The resource monitor |
+| `src/wake.rs`, `src/power.rs` | Waking workers and returning them to sleep |
 | `nix/nixos.nix`, `nix/scheduler.nix`, `nix/home-manager.nix` | Modules |
-| `nix/*-test.nix` | NixOS virtual machine tests |
+| `nix/*-test.nix`, `nix/check.nix` | NixOS virtual machine tests and the module check |
+| `tests/control.rs`, `tests/queue.rs`, `tests/keeper.rs` | Local scheduling, queue and keeper tests |
 
 [AGENTS.md](../AGENTS.md) records design decisions and invariants in more
 detail.
@@ -59,11 +66,13 @@ monitor holds them.
   and unprivileged user namespaces. In isolated queues, it interrupts
   jobs repeatedly, restores one after a simulated reboot with its clocks
   continued, and checks a job with a child process, a failed image, a
-  child's lost image and a memory hold that checkpoints only the chosen
-  job. `nix develop` turns off address randomization, which crashes
-  programs that a DMTCP job runs, so the test turns it back on. Given an
-  earlier build as a second argument, it interrupts a job under that
-  build and restores it under the first. Only a live run can do that.
+  child's lost image, a job without paired files, a checkpoint that cannot
+  be restored and a memory hold that checkpoints only the chosen job.
+  `--only test_clocks` runs just that part. `nix develop` turns off
+  address randomization, which crashes programs that a DMTCP job runs, so
+  the test turns it back on. Given an earlier build as a second argument,
+  it interrupts a job under that build and restores it under the first.
+  Only a live run can do that.
 
 ## Virtual machine tests
 
@@ -73,13 +82,18 @@ NixOS virtual machines with KVM. Run one alone with
 
 | Check | Covers |
 |---|---|
-| `vm` | A queue on Btrfs: path activation, planned stops, failed snapshots and checkpoints, crashes, reboots, disk quotas and multi-process jobs |
-| `criu` | CRIU jobs without a GPU: capabilities, stops, crashes, reboots, pause, cancel and tampered images |
+| `vm` | A queue on Btrfs: path activation, planned stops, failed snapshots and checkpoints, crashes, reboots, disk quotas, multi-process jobs, the job sandbox, restore tests and falling back to an older checkpoint |
+| `criu` | CRIU jobs without a GPU, with Yama's `ptrace_scope` at 1: capabilities, stops, crashes, reboots, pause, cancel, tampered images and records, and falling back to an older checkpoint |
 | `gpu` | The GPU queue with real CRIU and a test double for the CUDA driver, including automatic parking and recovery after a fresh boot |
-| `ssh` | A client, scheduler and two workers over real OpenSSH and rsync: staging, fetching, placement, lost connections and a signed Nix package |
-| `power` | Returning a worker that compute woke to power-off or suspension, with a job, a login and an RTC alarm |
+| `ssh` | A client and two workers, one of them also the scheduler, over real OpenSSH and rsync: staging, shared and offered inputs, snapshots, arrays, dependencies, placement, draining, lost connections, a full disk, key restrictions and a signed Nix package |
+| `power` | Returning a worker that compute woke to power-off or suspension, with a job, a login, an inhibitor, a desktop session's hints and an RTC alarm |
 | `local` | The Python tests as an ordinary user, with a queue that takes the reflink backend and the pinned nixpkgs offline |
 | `module` | Module evaluation and generated configuration |
+
+`nix flake check --max-jobs 3 --keep-going -L` runs several at once and
+prints their logs. The `ssh` check takes about a quarter of an hour, and
+the others a few minutes each. [AGENTS.md](../AGENTS.md) has tips for
+repeating part of one.
 
 ## GPU hardware
 
