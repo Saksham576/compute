@@ -60,6 +60,9 @@ const GENERATION: &str = "generation-";
 
 /// A paired job's pair before its current one.
 const PREVIOUS: &str = "previous";
+/// Marks a slot whose pair is complete and durable, unlike one that an
+/// interrupted save left behind.
+const WHOLE: &str = "whole";
 /// A checkpoint on its way out. Removal can be interrupted, so it happens
 /// only under this name.
 const RETIRED: &str = ".retired";
@@ -566,7 +569,9 @@ impl Snapshots {
         if let Err(err) = crate::compat::record(&slot) {
             eprintln!("compute: cannot record where the checkpoint was written: {err}");
         }
-        if let Err(err) = clone_tree(work, &slot.join("work"), true).and_then(|_| sync_tree(&slot))
+        if let Err(err) = clone_tree(work, &slot.join("work"), true)
+            .and_then(|_| sync_tree(&slot))
+            .and_then(|_| crate::queue::publish(&slot, WHOLE, b""))
         {
             let _ = crate::btrfs::remove(&slot);
             return Err(err);
@@ -611,6 +616,13 @@ impl Snapshots {
             return Err(io::Error::other("no checkpoint image"));
         }
         let slot = current.read_link()?;
+        let free = if slot == Path::new("a") { "b" } else { "a" };
+        let target = self.dir.join(free);
+        // A stop ends the supervisor as soon as its new pair is current,
+        // perhaps before the pair before it became the previous one.
+        if target.join(WHOLE).is_file() {
+            Self::keep_previous(&self.dir, &target)?;
+        }
         if let Err(why) = usable(&slot.to_string_lossy(), &newest, rejected) {
             let older = previous_pair(&self.dir)?;
             if older.is_empty() || intact(&older).is_err() {
@@ -623,8 +635,6 @@ impl Snapshots {
                  so the job resumes from the one before it"
             );
             // Name the previous pair as the free slot and point to it.
-            let free = if slot == Path::new("a") { "b" } else { "a" };
-            let target = self.dir.join(free);
             if target.try_exists()? {
                 crate::btrfs::remove(&target)?;
             }
@@ -944,6 +954,35 @@ mod tests {
         }
         // The pair before was the last one to try.
         assert!(!rejected(&dir));
+        drop(snapshots);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_stop_while_a_pair_is_published_keeps_the_one_before() {
+        let dir = std::env::temp_dir().join(format!("compute-pair-stop-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("work")).unwrap();
+        let image = dir.join("ckpt_python3_1.dmtcp");
+        for text in ["first", "second", "third"] {
+            fs::write(dir.join("work/out"), text).unwrap();
+            fs::remove_file(&image).ok();
+            gzipped(&image, text);
+            Snapshots::save(&dir, &dir.join("work"), std::slice::from_ref(&image)).unwrap();
+        }
+        // The supervisor had made the third pair current, and no more.
+        let current = fs::read_link(dir.join("current")).unwrap();
+        let free = dir.join(if current == Path::new("a") { "b" } else { "a" });
+        fs::rename(dir.join(PREVIOUS), &free).unwrap();
+        let snapshots = Snapshots::open(&dir, dir.join("work")).unwrap();
+        snapshots.restore(None).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("work/out")).unwrap(), "third");
+        assert!(dir.join(PREVIOUS).exists() && !free.exists());
+        // A pair that was still being saved never replaces it.
+        fs::create_dir_all(free.join("work")).unwrap();
+        gzipped(&free.join("ckpt_python3_1.dmtcp"), "partial");
+        snapshots.restore(current.to_str()).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("work/out")).unwrap(), "second");
         drop(snapshots);
         fs::remove_dir_all(dir).unwrap();
     }

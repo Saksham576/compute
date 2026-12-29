@@ -83,7 +83,8 @@ practical and ordinary commands such as `compute status` over SSH.
   from the one before. The hook adds a byte to resumed for each restored
   process before its threads run, so a job that ran again takes the blame
   for its own failure. Paired jobs keep the
-  pair before as previous, and CRIU jobs the generation before, with BLAKE2
+  pair before as previous, though a stop can end the supervisor before it
+  renames that pair, so a restore first adopts a slot marked whole. CRIU jobs keep the generation before, with BLAKE2
   checksums that src/criu.rs checks before a restore. src/compat.rs records
   the host in each checkpoint and notes in the job log what differs at a
   restore. It only explains, and never refuses a restore. Jobs started under an older hook still write
