@@ -211,6 +211,71 @@ def test_failed_dump(executable, root):
     assert not list(task.glob("*.temp")), log()
 
 
+HOLDING = WORKLOAD.replace(
+    "    time",
+    """    import os
+    if os.path.exists("fail"):
+        os._exit(3)
+    if os.path.exists("hold"):
+        held = open(open("hold").read())
+        os.remove("hold")
+    time""",
+).replace("STEPS", "50")
+
+
+def checkpoint_twice(executable, root):
+    """Interrupt a job without paired files after two checkpoints, the second
+    of which holds a file open that is gone since. Return its directory."""
+    os.environ.update(COMPUTE_QUEUE_DIR=str(root), COMPUTE_CAPACITY="")
+    os.environ.pop("COMPUTE_SNAPSHOT_WORK", None)
+    (root / "pending").mkdir()
+    job_id = subprocess.check_output(
+        [executable, "worker", "submit", "--", sys.executable, "-c", HOLDING], text=True
+    ).strip()
+    job = root / job_id
+    log = lambda: (job / "log").read_text()
+    runtime = root / "runtime"
+    runtime.mkdir()
+    env = dict(os.environ, COMPUTE_RUNTIME=str(runtime))
+    held = Path(tempfile.gettempdir()) / f"compute-held-{job_id}"
+    held.touch()
+    drain = subprocess.Popen([executable, "queue-drain"], env=env, start_new_session=True)
+    try:
+        wait("the job", lambda: (job / "work/numbers").exists())
+        for count in (1, 2):
+            subprocess.run([executable, "worker", "checkpoint", job_id], check=True)
+            wait("a checkpoint", lambda: "manual checkpoint" in log().splitlines()[-1]
+                 and log().count("manual checkpoint") == count)
+            assert log().count("manual checkpoint complete") == count, log()
+            if count == 1:
+                (job / "work/new").write_text(str(held))
+                (job / "work/new").rename(job / "work/hold")
+                wait("the open file", lambda: not (job / "work/hold").exists())
+    finally:
+        os.killpg(drain.pid, signal.SIGKILL)
+        drain.wait()
+        held.unlink()
+    return job
+
+
+def test_unpaired_checkpoint(executable, root):
+    """Without paired files, a requested checkpoint is still made durable, and
+    a restored job that fails by itself ends with its own exit status."""
+    job = checkpoint_twice(executable, root)
+    log = (job / "log").read_text
+    # The restored job needs its open file again.
+    held = Path(tempfile.gettempdir()) / f"compute-held-{job.name}"
+    held.touch()
+    (job / "work/fail").touch()
+    try:
+        subprocess.run([executable, "queue-drain"], check=True, timeout=60)
+    finally:
+        held.unlink()
+    assert (job / "result").read_text() == "failed (exit status: 3)", log()
+    assert "could not" not in log(), log()
+    assert len(list((job / "compute/jobs/task").glob("generation-*"))) == 2, log()
+
+
 def test_lost_child_image(executable, root):
     """A job whose child dies writing its image resumes from its last complete pair."""
     os.environ.update(COMPUTE_QUEUE_DIR=str(root), COMPUTE_SNAPSHOT_WORK="1", COMPUTE_CAPACITY="")
@@ -349,6 +414,8 @@ if __name__ == "__main__":
         test_child_processes(sys.argv[1], Path(tmp))
     with tempfile.TemporaryDirectory(dir=base, prefix="compute-") as tmp:
         test_failed_dump(sys.argv[1], Path(tmp))
+    with tempfile.TemporaryDirectory(dir=base, prefix="compute-") as tmp:
+        test_unpaired_checkpoint(sys.argv[1], Path(tmp))
     with tempfile.TemporaryDirectory(dir=base, prefix="compute-") as tmp:
         test_lost_child_image(sys.argv[1], Path(tmp))
     with tempfile.TemporaryDirectory(dir=base, prefix="compute-") as tmp:

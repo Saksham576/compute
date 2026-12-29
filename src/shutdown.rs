@@ -99,7 +99,8 @@ pub fn request(runtime: &Path) -> Result<(), Box<dyn Error>> {
     if !port_file.exists() {
         return Ok(());
     }
-    let images = runtime.join("images");
+    // Syncing refuses to follow a link in the job's directory's place.
+    let images = runtime.join("images").canonicalize()?;
     // No new image could be restored, so fail without waiting for one.
     let several = || images.join(crate::snapshot::MULTIPROCESS).exists();
     const SEVERAL: &str =
