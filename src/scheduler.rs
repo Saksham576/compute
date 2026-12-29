@@ -12,7 +12,7 @@ use std::{
     env,
     fs::{self, File},
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
 };
@@ -73,6 +73,18 @@ pub fn origin(dir: &Path) -> String {
         .and_then(|name| name.to_str())
         .unwrap_or_default()
         .to_owned()
+}
+
+/// The scheduler's copy of the original inputs of the uncollected job in DIR,
+/// if it came with any and the scheduler still holds them.
+pub fn inputs(dir: &Path) -> Option<PathBuf> {
+    if dir.join(RELEASED).exists() || matches!(read(dir, "input_bytes").as_str(), "" | "0") {
+        return None;
+    }
+    // An interrupted collection may have renamed them already.
+    let held = ["submitted", "work"].map(|name| dir.join(name));
+    held.into_iter()
+        .find(|tree| tree.symlink_metadata().is_ok_and(|m| m.is_dir()))
 }
 
 // Collection renames the pristine tree before installing results, so until
@@ -329,9 +341,6 @@ fn collect(dir: &Path, id: &str, host: &str, key: &str, verb: &str) -> Result<()
     }
     release_input(dir)?;
     let work = dir.join("returned");
-    if !work.exists() {
-        fs::create_dir(&work)?;
-    }
     transfer::collect(host, id, dir)?;
     // Rename before publishing success. A crash between renames can resume.
     if !dir.join(RELEASED).exists() && !dir.join("submitted").exists() {
@@ -888,5 +897,26 @@ mod tests {
         // Every worker has failed once, so any may try again.
         assert_eq!(untried(hosts(), &["a", "b"]), Some(hosts()));
         assert_eq!(untried(hosts(), &["a", "b", "a"]), None);
+    }
+
+    #[test]
+    fn a_result_is_compared_only_with_inputs_the_scheduler_holds() {
+        let dir = env::temp_dir().join(format!("compute-inputs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("work")).unwrap();
+        // A job without inputs has an empty tree.
+        fs::write(dir.join("input_bytes"), "0").unwrap();
+        assert_eq!(inputs(&dir), None);
+        fs::write(dir.join("input_bytes"), "5").unwrap();
+        assert_eq!(inputs(&dir), Some(dir.join("work")));
+        // A collection that was interrupted had moved them, and work may
+        // already hold the result.
+        fs::create_dir(dir.join("submitted")).unwrap();
+        assert_eq!(inputs(&dir), Some(dir.join("submitted")));
+        // Once they are released, work can only hold the result.
+        fs::remove_dir(dir.join("submitted")).unwrap();
+        fs::write(dir.join(RELEASED), "").unwrap();
+        assert_eq!(inputs(&dir), None);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

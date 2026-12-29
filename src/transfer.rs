@@ -45,14 +45,13 @@ pub fn receive(cmd: &mut Command, dir: &Path) -> Result<()> {
     }
 }
 
-// With OFFERED, the receiver links the files it already holds in the offer
-// claimed for that upload, once their checksums match.
-fn rsync(source: &OsStr, destination: &OsStr, offered: Option<&str>) -> Command {
+// With a BASIS, the receiver links the files it already holds in that
+// directory, once their checksums match.
+fn rsync(source: &OsStr, destination: &OsStr, basis: Option<&OsStr>) -> Command {
     let mut cmd = Command::new("rsync");
     cmd.args(["-rltp", "--safe-links", "--chmod=Du+rwx", "--fsync"]);
-    if let Some(key) = offered {
-        cmd.arg("--checksum")
-            .arg(format!("--link-dest={}", crate::offer::basis(key)));
+    if let Some(basis) = basis {
+        cmd.arg("--checksum").arg("--link-dest").arg(basis);
     }
     cmd.arg("--").arg(source).arg(destination);
     cmd
@@ -126,7 +125,8 @@ pub fn stage_as(
     } else {
         None
     };
-    let mut cmd = rsync(&source, &dest, offered.then_some(token));
+    let basis = offered.then(|| crate::offer::basis(token));
+    let mut cmd = rsync(&source, &dest, basis.as_deref().map(OsStr::new));
     if let Err(err) = run(&mut cmd, host.is_none().then(queue::root).as_deref()) {
         // A remote host reclaims an abandoned upload after a day.
         if host.is_none() && Path::new(&dest).symlink_metadata().is_ok() {
@@ -276,17 +276,33 @@ pub fn discard(target: &Path) -> io::Result<()> {
     crate::btrfs::remove(target)
 }
 
-/// Copy PART of a job from worker HOST into DEST, below DIR. Client sessions
-/// pull outside the dispatch service, so name the scheduler's SSH settings.
+/// Copy PART, a tree of the job in DIR, from worker HOST into DEST, below
+/// DIR. Files that the job left as they were are linked from the scheduler's
+/// own copy of its inputs instead of crossing the network again. Client
+/// sessions pull outside the dispatch service, so name the scheduler's SSH
+/// settings.
 pub fn pull(host: &str, part: &str, dest: &Path, dir: &Path) -> Result<()> {
     let source = location(queue::DEFAULT_ROOT, Some(host.as_ref()), part)?;
-    fs::create_dir(dest)?;
-    let mut cmd = rsync(&source, dest.as_os_str(), None);
-    let config = crate::scheduler::SSH_CONFIG;
-    if Path::new(config).is_file() {
-        cmd.env("RSYNC_RSH", format!("ssh -F {config}"));
+    if !dest.exists() {
+        fs::create_dir(dest)?;
     }
-    receive(&mut cmd, dir)
+    let config = crate::scheduler::SSH_CONFIG;
+    let copy = |basis: Option<&OsStr>| {
+        let mut cmd = rsync(&source, dest.as_os_str(), basis);
+        if Path::new(config).is_file() {
+            cmd.env("RSYNC_RSH", format!("ssh -F {config}"));
+        }
+        receive(&mut cmd, dir)
+    };
+    if let Some(inputs) = crate::scheduler::inputs(dir) {
+        match copy(Some(inputs.canonicalize()?.as_os_str())) {
+            // rsync syncs only the files it receives, not the links.
+            Ok(()) => return Ok(sync(dest)?),
+            // A worker from before this refuses to compare checksums.
+            Err(err) => eprintln!("compute: {err}, copying the inputs too"),
+        }
+    }
+    copy(None)
 }
 
 /// Copy a job's collected working tree to DESTINATION. With SNAPSHOT, an
@@ -413,20 +429,40 @@ pub fn collect(host: &str, id: &str, dir: &Path) -> Result<()> {
         "received-result",
         &fs::read(dir.join("received/result"))?,
     )?;
-    copy(
-        &location(
-            queue::DEFAULT_ROOT,
-            Some(host.as_ref()),
-            &format!("{id}/work/"),
-        )?,
-        dir.join("returned").as_os_str(),
-        Some(dir),
-    )
+    pull(host, &format!("{id}/work/"), &dir.join("returned"), dir)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_files_that_match_the_basis_are_linked() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = std::env::temp_dir().join(format!("compute-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (inputs, tree, dest) = (dir.join("inputs"), dir.join("tree"), dir.join("dest"));
+        fs::create_dir_all(&inputs).unwrap();
+        fs::create_dir(&tree).unwrap();
+        let time = std::time::SystemTime::UNIX_EPOCH;
+        for (name, before, after) in [("kept", "data", "data"), ("changed", "data", "fake")] {
+            // A job can change a file without changing its size or time.
+            for (dir, text) in [(&inputs, before), (&tree, after)] {
+                fs::write(dir.join(name), text).unwrap();
+                let file = File::options().write(true).open(dir.join(name)).unwrap();
+                file.set_modified(time).unwrap();
+            }
+        }
+        let mut source = tree.into_os_string();
+        source.push("/");
+        let mut cmd = rsync(&source, dest.as_os_str(), Some(inputs.as_os_str()));
+        run(&mut cmd, None).unwrap();
+        let inode = |path: PathBuf| path.metadata().unwrap().ino();
+        assert_eq!(inode(dest.join("kept")), inode(inputs.join("kept")));
+        assert_eq!(fs::read_to_string(dest.join("changed")).unwrap(), "fake");
+        assert_eq!(fs::read_to_string(inputs.join("changed")).unwrap(), "data");
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn failed_probe_aborts_a_transfer_in_progress() {

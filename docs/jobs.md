@@ -51,6 +51,12 @@ job's working directory. Send a directory that holds only what the job
 needs. rsync skips links that point outside the tree. The worker queues
 the job only once the copy has succeeded.
 
+When the job ends, the scheduler collects its working tree. Inputs that
+the job left unchanged do not cross the network again: the scheduler
+compares checksums and links those files from its own copy. With
+`--release-input` it has no copy, so remove large inputs at the end of
+such a job.
+
 `compute fetch ID NEW_DIR` copies the collected working tree, inputs
 included, into a directory that must not exist yet. A failed fetch
 removes its partial copy, so the same command can run again.
@@ -84,7 +90,8 @@ after a day. Name workers after their hosts, since a job submitted with
 
 `--release-input` lets the scheduler drop its copy of the inputs once the
 worker reports the job running. Such a job cannot be retried from its
-inputs or used with `--input-from`.
+inputs or used with `--input-from`, and its result returns with every
+input still in the working tree.
 
 ## Following a job
 

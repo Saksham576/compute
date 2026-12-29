@@ -37,12 +37,16 @@ fn rsync_target<'a>(args: &[&'a str], root: &str) -> Option<(bool, &'a str)> {
     // The options the client sets, then the protocol capabilities after "e.".
     let (short, capabilities) = flags.strip_prefix('-')?.split_once("e.")?;
     // An upload may link files from the offer claimed for it, after comparing
-    // checksums.
+    // checksums. A download may compare them with the receiver's files.
     let (options, offered) = match options {
         [rest @ .., "--link-dest", basis] if !sender => (rest, Some(*basis)),
         rest => (rest, None),
     };
-    let flags: &[u8] = if offered.is_some() { b"ltprc" } else { b"ltpr" };
+    let flags: &[u8] = if sender || offered.is_some() {
+        b"ltprc"
+    } else {
+        b"ltpr"
+    };
     if short.is_empty()
         || !short.bytes().all(|b| flags.contains(&b))
         || (offered.is_some() && !short.contains('c'))
@@ -189,6 +193,10 @@ mod tests {
         assert!(allowed(&format!(
             "--sender -ltpre.iLsfxCIvu --safe-links . {root}/{ID}/work/"
         )));
+        // The scheduler links the inputs that a job left as they were.
+        assert!(allowed(&format!(
+            "--sender -ltprce.iLsfxCIvu --safe-links . {root}/{ID}/work/"
+        )));
         // A scheduler's snapshot of a running job, and a worker's copy.
         assert!(allowed(&format!(
             "--sender -ltpre.iLsfxCIvu --safe-links . {root}/{ID}/snapshot/"
@@ -210,6 +218,9 @@ mod tests {
             "-ltpre.iLsfxCIvu --safe-links . {root}/.upload-x/../{ID}"
         )));
         assert!(!allowed(&format!("-ltpre.iLsfxCIvu --fsync . {upload}")));
+        assert!(!allowed(&format!(
+            "-ltprce.iLsfxCIvu --safe-links --fsync . {upload}"
+        )));
         // Reading outside the queue's jobs.
         assert!(!allowed("--sender -ltpre.iLsfxCIvu . /etc/"));
         assert!(!allowed(&format!("--sender -ltpre.iLsfxCIvu . {root}/../")));

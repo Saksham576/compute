@@ -78,6 +78,12 @@ All client jobs go through one scheduler.
   saves a transfer, and the scheduler's copy stays the job's input: the
   worker renames the offer to the upload's key, so that no other upload
   can link its files, and rsync links those whose checksums match.
+- Collected trees share unchanged files with the scheduler's copy of the
+  inputs through hard links, so never change either in place. rsync
+  compares checksums, since a job can keep a file's size and time. It does
+  not sync links, so transfer::pull syncs the filesystem before the result
+  is published. A worker whose gate predates this refuses checksums, and
+  the scheduler then copies everything.
 - compute-dispatch-keygen.service creates a missing dispatch key as root
   and keeps it owned by compute-scheduler with mode 0400. Its chown
   follows symlinks, so it refuses directories that anyone but root can

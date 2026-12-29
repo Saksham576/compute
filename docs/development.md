@@ -86,7 +86,7 @@ NixOS virtual machines with KVM. Run one alone with
 | `vm` | A queue on Btrfs: path activation, planned stops, failed snapshots and checkpoints, crashes, reboots, disk quotas, multi-process jobs, memory measurements, the job sandbox, restore tests, restores that fail or hang and falling back to an older checkpoint |
 | `criu` | CRIU jobs without a GPU, with Yama's `ptrace_scope` at 1: capabilities, stops, crashes, reboots, pause, cancel, tampered images and records, and falling back to an older checkpoint |
 | `gpu` | The GPU queue with real CRIU and a test double for the CUDA driver, including automatic parking and recovery after a fresh boot |
-| `ssh` | A client and two workers, one of them also the scheduler, over real OpenSSH and rsync: staging, shared and offered inputs, snapshots, arrays, dependencies, placement, draining, lost connections, a full disk, key restrictions and a signed Nix package |
+| `ssh` | A client and two workers, one of them also the scheduler, over real OpenSSH and rsync: staging, shared and offered inputs, unchanged inputs in results, snapshots, arrays, dependencies, placement, draining, lost connections, a full disk, key restrictions and a signed Nix package |
 | `power` | Returning a worker that compute woke to power-off or suspension, with a job, a login, an inhibitor, a desktop session's hints and an RTC alarm |
 | `local` | The Python tests as an ordinary user, with a queue that takes the reflink backend and the pinned nixpkgs offline |
 | `module` | Module evaluation and generated configuration |

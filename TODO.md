@@ -289,8 +289,18 @@ on the original worker for reconciliation. The SSH VM tests both paths.
   twice. The client now offers its input to the local worker as well, and
   the scheduler sends only what differs from its own copy. The SSH VM
   counts the bytes a worker receives and changes an offered file.
+- [x] Leave out unchanged inputs when results return. Collection sent back
+  the whole working tree. The scheduler now links the files whose
+  checksums match its own copy of the inputs, also for a running job's
+  snapshot. The SSH VM counts the bytes the scheduler receives, and
+  changes an input without changing its size or time. A job submitted with
+  `--release-input` still returns everything.
+- [ ] Budget only what collection will receive. Its disk check still counts
+  the whole tree, including the inputs it links.
+- [ ] Leave the inputs that the client already has out of a fetch too.
 - [ ] Retry from a pristine snapshot on the worker, which could let the
-  scheduler drop its copy of the inputs by default.
+  scheduler drop its copy of the inputs by default. Results would then
+  need another way to leave out unchanged inputs.
 - [ ] Fetch a result straight from the local worker when the job ran on
   the fetching host. It still returns through the scheduler.
 - [x] Test a lost withdrawal response and an interrupted delivery, as

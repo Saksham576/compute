@@ -19,6 +19,8 @@ let
     case "$(cat $fault 2>/dev/null):$SSH_ORIGINAL_COMMAND" in
       refuse-delivery:*" queue-deliver "*)
         exit 1 ;;
+      refuse-checksums:*" --sender -ltprc"*)
+        exit 1 ;;
       lose-withdrawal:*" queue-withdraw "*)
         : > $fault
         ${package}/bin/compute ssh-gate worker > /dev/null
@@ -311,7 +313,9 @@ pkgs.testers.runNixOSTest {
         worker1.succeed(f"touch {central}/paused")
         away = local("compute submit --host worker1 --input big --no-checkpoint -- true")
         worker2.fail(f"ls -d {queue}/.offer-*")
-        here = local("compute submit --host worker2 --input big --no-checkpoint -- sh -c './run; cat link; sha256sum sub/data'")
+        # The job changes one input, but not its size or time.
+        steps = "./run; cat link; sha256sum sub/data; touch -r input /tmp/time; echo fake > input; touch -r /tmp/time input"
+        here = local(f"compute submit --host worker2 --input big --no-checkpoint -- sh -c '{steps}'")
         offer = worker2.succeed(f"ls -d {queue}/.offer-*").strip()
         t.assertEqual(worker2.succeed(f"stat -c '%U %a' {offer}/run").strip(), "compute-worker 750")
         worker2.fail(f"su -l alice -c 'ls {offer}'")
@@ -321,10 +325,18 @@ pkgs.testers.runNixOSTest {
             f"echo fake > {offer}/input",
             f"touch -r /tmp/time {offer}/input",
         )
-        before = int(worker2.succeed(received))
+        before = [int(host.succeed(received)) for host in [worker1, worker2]]
         worker1.succeed(f"rm {central}/paused", tick)
         alice(f"timeout 150 compute wait {here}")
-        t.assertLess(int(worker2.succeed(received)) - before, 4 << 20)
+        # Nor do the inputs that the job left alone travel back.
+        for host, count in zip([worker1, worker2], before):
+            t.assertLess(int(host.succeed(received)) - count, 4 << 20)
+        worker1.succeed(
+            f"cd {central}/{here} && test submitted/sub/data -ef work/sub/data",
+            f"grep -qx data {central}/{here}/submitted/input",
+            f"grep -qx fake {central}/{here}/work/input",
+        )
+        t.assertEqual(local(f"compute fetch {here} back && sha256sum back/sub/data").split()[0], digest)
         t.assertEqual(alice(f"compute logs {here}").split(), ["data", "data", digest, "sub/data"])
         worker1.succeed(
             f"journalctl -u compute-dispatch.service -o cat | grep -F '{here} was submitted on worker2'"
@@ -338,11 +350,12 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a running job's working tree can be fetched from a snapshot"):
         steps = "echo half > partial; while ! test -e finish; do sleep 1; done; echo whole > partial"
-        job = alice(f"compute submit --host worker2 --no-checkpoint -- sh -c '{steps}'").strip()
+        job = alice(f"compute submit --host worker2 --input project --no-checkpoint -- sh -c '{steps}'").strip()
         worker2.wait_until_succeeds(f"grep -qx half {queue}/{job}/work/partial", timeout=60)
         alice(f"compute fetch --snapshot {job} early")
         t.assertEqual(alice("cat early/partial"), "half\n")
         worker1.succeed(f"grep -qx half {central}/{job}/snapshot/partial")
+        worker1.succeed(f"cd {central}/{job} && test work/input -ef snapshot/input")
         worker2.succeed(f"test ! -e {queue}/.snapshot-{job}")
         worker2.succeed(f"touch {queue}/{job}/work/finish")
         # The worker's measurements reach the scheduler with the result.
@@ -703,6 +716,18 @@ pkgs.testers.runNixOSTest {
         worker2.succeed(f"systemctl start {paths}")
         alice(f"compute wait {late}")
         worker1.succeed(f"test $(grep -c ran {central}/{late}/work/count) -eq 1")
+        # A worker that refuses to compare files sends them all, as one from
+        # before results were linked does.
+        worker2.succeed("echo refuse-checksums > /tmp/compute-fault")
+        old = alice(
+            "compute submit --host worker2 --cpus 1 --memory 32M --input project --no-checkpoint -- cat input"
+        ).strip()
+        alice(f"compute wait {old}")
+        worker1.succeed(
+            f"cmp {central}/{old}/submitted/input {central}/{old}/work/input",
+            f"cd {central}/{old} && ! test submitted/input -ef work/input",
+        )
+        worker2.succeed(": > /tmp/compute-fault")
         worker2.succeed(f"cp /root/keys {keys}")
 
     with subtest("a pinned job returned during a drain waits for its own worker"):

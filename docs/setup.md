@@ -119,9 +119,9 @@ mode 0700 unless shown, and the given owner and group:
 
 A machine with both roles needs both. The worker cannot read the dispatch
 key or the scheduler's state. The scheduler keeps submitted inputs and
-collected results, so budget disk for both copies, and on workers for
-each job's working tree and checkpoints. See
-[disk space](resources.md#disk-space).
+collected results, which share the files that a job left unchanged.
+Budget disk for both, and on workers for each job's working tree and
+checkpoints. See [disk space](resources.md#disk-space).
 
 ## Option reference
 
