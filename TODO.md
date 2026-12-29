@@ -350,13 +350,20 @@ on the original worker for reconciliation. The SSH VM tests both paths.
 - [x] Fall back when an intact image fails to restore, not only when its
   check fails. DMTCP's hook reports each restored process before its
   threads run, and CRIU's exit status covers the whole job, so a job that
-  ran again takes the blame for its own failure. A restore that hangs, or
-  a job that crashes as soon as it runs again, does not fall back.
-- [ ] Notice a restore that hangs. DMTCP 4.1.1's `mtcp_restart` spins
+  ran again takes the blame for its own failure. A job that crashes as
+  soon as it runs again does not fall back.
+- [x] Notice a restore that hangs. DMTCP 4.1.1's `mtcp_restart` spins
   forever on an image that was cut short before compression, which gzip's
-  check cannot see. The preflight then records that the job survived,
-  since it only checks that the process lives. The `resumed` file already
-  tells whether every process came back.
+  check cannot see. The restore test then recorded that the job survived,
+  since it only checked that the process lived. It now waits until every
+  process has reported, and the supervisor ends a restore that reads
+  nothing for five minutes and falls back. `tests/recovery.py` and
+  `nix/vm-test.nix` cut an image short.
+- [ ] Notice a DMTCP restore that hangs after every image is loaded, such
+  as while its processes reconnect. None has been seen. The restore test
+  does not pass, but the job stays until someone cancels it.
+- [ ] Notice a CRIU restore that hangs. None has been seen. Nothing limits
+  its time, and the restore test only checks that the process lives.
 - [x] Verify integrity and record kernel, driver and environment compatibility.
   gzip's checksum covers DMTCP's images, and CRIU's images carry BLAKE2
   checksums written with them. Each checkpoint records the kernel, NVIDIA

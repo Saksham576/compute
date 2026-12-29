@@ -54,6 +54,16 @@ let
             image.seek(middle)
             image.write(bytes([byte ^ 0xFF]))
   '';
+  # Cuts each compressed image short and compresses the rest again, so that
+  # gzip finds it whole. DMTCP hangs at its end.
+  shorten = pkgs.writeText "shorten.py" ''
+    import gzip, sys
+    for path in sys.argv[1:]:
+        with open(path, "rb") as image:
+            data = gzip.decompress(image.read())
+        with open(path, "wb") as image:
+            image.write(gzip.compress(data[: len(data) // 2], 1))
+  '';
   # Counts for a while. It fails once its home holds a file named fail, and
   # keeps a file in the worker's private /tmp open once it holds one named
   # hold. Its home survives restores, unlike its working tree.
@@ -150,6 +160,8 @@ pkgs.testers.runNixOSTest {
         autoFormat = true;
       };
     };
+    # Give up soon on a restore that hangs, but after a test of one passes.
+    systemd.services.compute-queue.environment.COMPUTE_RESTORE_PATIENCE = "15";
     # Only the disposable guest provisions filesystem-wide accounting.
     systemd.services.compute-quota.preStart = ''
       cd /var/lib/compute-queue
@@ -514,6 +526,25 @@ pkgs.testers.runNixOSTest {
         t.assertIn(f"written under kernel 0.0.0, and this host has {worker.succeed('uname -r').strip()}", report)
         # The pair before rolls the job's files back with it.
         counted = worker.succeed(f"cat {queue}/{kept}/work/count").split()
+        t.assertEqual(counted, [str(i) for i in range(40)])
+
+    with subtest("a restore that hangs falls back to the pair before it"):
+        hung = as_tester("compute worker submit --interval 2 -- ${python} ${counter}").strip()
+        htask = f"{queue}/{hung}/compute/jobs/task"
+        worker.wait_until_succeeds(f"test -d {htask}/previous", timeout=60)
+        as_tester(f"compute worker pause {hung}")
+        worker.wait_until_succeeds(f"grep -q 'paused after a checkpoint' {queue}/{hung}/log", timeout=90)
+        worker.succeed(f"${python} ${shorten} {htask}/current/*.dmtcp")
+        as_tester(f"compute worker resume {hung}")
+        worker.wait_until_succeeds(f"test -e {queue}/{hung}/result", timeout=120)
+        report = worker.succeed(f"cat {queue}/{hung}/log")
+        t.assertEqual(worker.succeed(f"cat {queue}/{hung}/result"), "completed", report)
+        # Only the second restore brings the job back.
+        before, _, after = report.partition("DMTCP stopped reading the checkpoint before its end")
+        t.assertNotIn("the job survived a restore", before)
+        t.assertIn("the newest checkpoint could not be restored, so the job resumes", after)
+        worker.fail(f"test -e {htask}/restoring")
+        counted = worker.succeed(f"cat {queue}/{hung}/work/count").split()
         t.assertEqual(counted, [str(i) for i in range(40)])
 
     with subtest("a checkpoint that cannot be restored falls back to the pair before it"):

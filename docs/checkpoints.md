@@ -37,10 +37,10 @@ so files owned by other users, such as root, appear to belong to
 Ten minutes into a checkpointed job, the worker takes a checkpoint, stops
 the job and restores it, as a stop or reboot would. A job that fails soon
 after this test fails with `failed (restore preflight, ...)` and a note in
-its log, rather than at a stop days later. Any earlier restore that the
-job survives counts as the test. `--preflight DURATION` runs the test
-sooner or later, and `--no-preflight` skips it. Inspect reports the
-outcome as `preflight`.
+its log, rather than at a stop days later. The restore passes once the job
+has run again for ten seconds. Any earlier restore that the job survives
+counts as the test. `--preflight DURATION` runs the test sooner or later,
+and `--no-preflight` skips it. Inspect reports the outcome as `preflight`.
 
 ## Keeping older checkpoints
 
@@ -53,8 +53,17 @@ resumes from the checkpoint before, with its files, and the job's log
 says so. The same happens if DMTCP or CRIU cannot restore the newest,
 for example because a file that the job had open in `/tmp` is gone. A job
 that runs again after a restore and then fails has failed by itself, so
-it does not go back to an older checkpoint. compute does not detect a
-restore that hangs, so cancel such a job.
+it does not go back to an older checkpoint.
+
+A DMTCP restore can also hang, on an image that was cut short before it
+was compressed. If DMTCP reads nothing more of an image for five minutes
+of running time, compute ends the restore and falls back in the same way,
+or fails the job if no older checkpoint is left. A slow restore, or one on
+a throttled worker, still reads, so it has as long as it needs.
+
+compute does not notice a restore that hangs in other ways: after DMTCP
+has read every image, under CRIU, or for a job submitted before compute
+counted restored processes. Cancel such a job.
 
 Each checkpoint also records the kernel, NVIDIA driver, CPU features and
 compute build that wrote it. A restore notes in the job's log whatever

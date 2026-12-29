@@ -384,6 +384,9 @@ fn queue_task(
                 }
                 criu_job = Some(None);
             } else {
+                // Checking a large image can take a while, and the drain
+                // must not take that for the job.
+                snapshot::await_reports(&dir)?;
                 let paired = dir.join("paired").exists();
                 // A paired job can still roll back to its last single-process pair.
                 if dir.join(snapshot::MULTIPROCESS).exists()
@@ -415,7 +418,6 @@ fn queue_task(
                 // that the drain cannot mistake a later failure of the job
                 // itself for another.
                 snapshot::tidy(&dir, &images[0])?;
-                snapshot::await_reports(&dir)?;
                 use std::os::unix::ffi::OsStringExt;
                 let cwd = OsString::from_vec(queue::read_job_file(&dir.join("cwd"))?);
                 // The restored job takes this working directory, and the
@@ -455,7 +457,9 @@ fn queue_task(
     let status = match (criu_job, snapshots) {
         (Some(Some(job)), _) => criu::launch(&dir, job)?,
         (Some(None), _) => criu::resume(&dir)?,
-        (None, snapshots) => snapshot::run(&dir, snapshots.as_ref(), &mut command)?,
+        (None, snapshots) => {
+            snapshot::run(&dir, snapshots.as_ref(), restored.as_deref(), &mut command)?
+        }
     };
     shutdown::unregister();
     if status.success() {

@@ -199,8 +199,14 @@ All client jobs go through one scheduler.
 - DMTCP 4.1.1 recreates a missing file at a restore if the job held it
   open only for writing, and fails if the job was reading it. It treats
   the end of an image as success, so `mtcp_restart` spins forever on one
-  that was cut short before compression. compute does not notice a restore
-  that hangs.
+  that was cut short before compression.
+- The supervisor therefore ends a restore whose `mtcp_restart` processes
+  read nothing for five minutes, and rejects the checkpoint. It counts only
+  its own running time, since pauses stop it too, and bytes rather than
+  time overall, since a throttled restore of a large image can take hours.
+  A process keeps that name until its memory is back. The `restoring` file
+  lasts until every process has reported, and no restore test passes
+  before then. Tests shorten the wait with COMPUTE_RESTORE_PATIENCE.
 
 ### CRIU and CUDA
 

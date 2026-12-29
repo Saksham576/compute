@@ -1163,9 +1163,10 @@ struct Launch {
 pub const PREFLIGHT: &str = "preflight";
 /// How long after a checkpointed job starts compute tests a restore.
 const DEFAULT_PREFLIGHT: u64 = 600;
-/// How long a restored job must run for its restore to count as working,
-/// beyond the time it may take to read the image at 100 MB/s. A restore
-/// that fails usually does so as soon as it has read the image.
+/// How long a restored job must run for its restore to count as working. A
+/// restore that fails usually does so as soon as it has read the image. If
+/// the job's hook does not report when the job runs again, allow for reading
+/// the image at 100 MB/s too.
 const SURVIVAL: Duration = Duration::from_secs(10);
 
 fn survival(dir: &Path) -> Duration {
@@ -1179,6 +1180,7 @@ struct Preflight {
     after: Option<Duration>,
     /// How long a restored job must run before its restore counts.
     restoring: Option<Duration>,
+    /// When the job started, or was last seen being restored.
     since: Instant,
 }
 
@@ -1187,12 +1189,13 @@ impl Preflight {
         crate::jobs::read(dir, PREFLIGHT)
     }
 
-    /// Whether the job ended in the restore that tested it.
+    /// Whether the job ended in the restore that tested it, or soon after.
     fn failed(&self, dir: &Path) -> bool {
         self.after.is_some()
-            && self
-                .restoring
-                .is_some_and(|window| self.since.elapsed() < window)
+            && self.restoring.is_some_and(|window| {
+                self.since.elapsed() < window
+                    || crate::snapshot::restoring(&dir.join("compute/jobs/task"))
+            })
             && Self::state(dir) == "testing"
     }
 
@@ -1208,6 +1211,11 @@ impl Preflight {
         // Any restore tests the same path, whatever caused it. On a full
         // disk, try to record the result again later.
         if let Some(window) = self.restoring {
+            if crate::snapshot::restoring(&dir.join("compute/jobs/task")) {
+                self.since = Instant::now();
+                self.restoring = Some(SURVIVAL);
+                return Ok(None);
+            }
             if self.since.elapsed() >= window && publish(dir, PREFLIGHT, b"passed").is_ok() {
                 self.after = None;
                 note(dir, "the job survived a restore from its checkpoint");
@@ -2624,6 +2632,38 @@ mod tests {
         assert!(submit(&["--input-from", "..", "--", "true"].map(OsString::from)).is_err());
         // Older workers wrote the interval alone.
         assert!(decode(b"3600\0true\0").is_ok_and(|s| !s.criu));
+    }
+
+    #[test]
+    fn a_restore_passes_only_once_the_job_is_back() {
+        let dir = std::env::temp_dir().join(format!("compute-preflight-{}", std::process::id()));
+        let task = dir.join("compute/jobs/task");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&task).unwrap();
+        crate::snapshot::expect_reports(&task).unwrap();
+        crate::snapshot::await_reports(&task).unwrap();
+        publish(&dir, PREFLIGHT, b"testing").unwrap();
+        let mut child = Command::new("true").spawn().unwrap();
+        // The job was started long enough ago to pass.
+        let mut preflight = Preflight {
+            after: Some(Duration::from_secs(600)),
+            restoring: Some(Duration::ZERO),
+            since: Instant::now(),
+        };
+        assert!(preflight.check(&dir, &mut child).unwrap().is_none());
+        assert_eq!(Preflight::state(&dir), "testing");
+        assert!(preflight.failed(&dir));
+        // Once back, it has to run for a while.
+        fs::remove_file(task.join("restoring")).unwrap();
+        assert!(preflight.check(&dir, &mut child).unwrap().is_none());
+        assert_eq!(Preflight::state(&dir), "testing");
+        assert!(preflight.failed(&dir));
+        preflight.restoring = Some(Duration::ZERO);
+        assert!(preflight.check(&dir, &mut child).unwrap().is_none());
+        assert_eq!(Preflight::state(&dir), "passed");
+        assert!(!preflight.failed(&dir));
+        child.wait().unwrap();
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

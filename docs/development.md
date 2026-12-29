@@ -67,7 +67,8 @@ monitor holds them.
   jobs repeatedly, restores one after a simulated reboot with its clocks
   continued, and checks a job with a child process, a failed image, a
   child's lost image, a job without paired files, a checkpoint that cannot
-  be restored and a memory hold that checkpoints only the chosen job.
+  be restored, a restore that hangs and a memory hold that checkpoints
+  only the chosen job.
   `--only test_clocks` runs just that part. `nix develop` turns off
   address randomization, which crashes programs that a DMTCP job runs, so
   the test turns it back on. Given an earlier build as a second argument,
@@ -82,7 +83,7 @@ NixOS virtual machines with KVM. Run one alone with
 
 | Check | Covers |
 |---|---|
-| `vm` | A queue on Btrfs: path activation, planned stops, failed snapshots and checkpoints, crashes, reboots, disk quotas, multi-process jobs, the job sandbox, restore tests and falling back to an older checkpoint |
+| `vm` | A queue on Btrfs: path activation, planned stops, failed snapshots and checkpoints, crashes, reboots, disk quotas, multi-process jobs, the job sandbox, restore tests, restores that fail or hang and falling back to an older checkpoint |
 | `criu` | CRIU jobs without a GPU, with Yama's `ptrace_scope` at 1: capabilities, stops, crashes, reboots, pause, cancel, tampered images and records, and falling back to an older checkpoint |
 | `gpu` | The GPU queue with real CRIU and a test double for the CUDA driver, including automatic parking and recovery after a fresh boot |
 | `ssh` | A client and two workers, one of them also the scheduler, over real OpenSSH and rsync: staging, shared and offered inputs, snapshots, arrays, dependencies, placement, draining, lost connections, a full disk, key restrictions and a signed Nix package |

@@ -2,6 +2,7 @@
 
 import argparse
 import ctypes
+import gzip
 import os
 from pathlib import Path
 import resource
@@ -292,6 +293,28 @@ def test_unrestorable_checkpoint(executable, root):
     assert (job / "work/numbers").read_text().splitlines()[-1] == "49", log()
 
 
+def test_hung_restore(executable, root):
+    """A restore that hangs ends, and makes way for the checkpoint before it."""
+    job = checkpoint_twice(executable, root)
+    task, log = job / "compute/jobs/task", (job / "log").read_text
+    # DMTCP waits for ever at the end of an image that was cut short before
+    # gzip compressed it, which gzip's own check cannot see.
+    newer = max(task.glob("generation-*"))
+    (image,) = newer.glob("*.dmtcp")
+    data = gzip.decompress(image.read_bytes())
+    image.write_bytes(gzip.compress(data[: len(data) // 2], 1))
+    # Longer than a restored job must run to pass its restore test.
+    env = dict(os.environ, COMPUTE_RESTORE_PATIENCE="12")
+    subprocess.run([executable, "queue-drain"], env=env, check=True, timeout=60)
+    assert (job / "result").read_text() == "completed", log()
+    before, _, after = log().partition("DMTCP stopped reading the checkpoint")
+    assert "survived a restore" not in before, log()
+    rejection = f"checkpoint {newer.name.replace('-', ' ')} could not be restored"
+    assert after.count(rejection) == 1, log()
+    assert not newer.exists() and not (task / "restoring").exists(), log()
+    assert (job / "work/numbers").read_text().splitlines()[-1] == "49", log()
+
+
 def test_lost_child_image(executable, root):
     """A job whose child dies writing its image resumes from its last complete pair."""
     os.environ.update(COMPUTE_QUEUE_DIR=str(root), COMPUTE_SNAPSHOT_WORK="1", COMPUTE_CAPACITY="")
@@ -420,6 +443,7 @@ TESTS = [
     test_failed_dump,
     test_unpaired_checkpoint,
     test_unrestorable_checkpoint,
+    test_hung_restore,
     test_lost_child_image,
     test_memory_eviction,
 ]
