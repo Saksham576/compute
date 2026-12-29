@@ -25,6 +25,9 @@ pub struct Metadata {
     /// Seconds before a test of the job's restore, zero for none, or the
     /// default if unset.
     pub preflight: Option<u64>,
+    /// Whether the submitter wants to be told when the job ends. Only the
+    /// scheduler knows.
+    pub notify: bool,
 }
 
 pub fn seconds(s: &str) -> Result<u64> {
@@ -112,6 +115,9 @@ impl Metadata {
         if let Some(seconds) = self.preflight {
             out.push_str(&format!(" preflight={seconds}"));
         }
+        if self.notify {
+            out.push_str(" notify=1");
+        }
         out
     }
     pub fn decode(&mut self, key: &str, val: &str) -> Result<()> {
@@ -130,6 +136,10 @@ impl Metadata {
             }
             "count" => {
                 self.count = val.parse()?;
+                return Ok(());
+            }
+            "notify" if val == "1" => {
+                self.notify = true;
                 return Ok(());
             }
             _ => {}
@@ -504,7 +514,7 @@ pub fn state(dir: &Path, gpu: bool) -> String {
 
 /// The worker a scheduler assigned the job to, or a worker's own name for
 /// itself as its scheduler delivered it.
-fn host(dir: &Path) -> String {
+pub fn host(dir: &Path) -> String {
     match read(dir, "assigned").split_once(' ') {
         Some((host, _)) => host.to_owned(),
         None => read(dir, "host"),
@@ -565,10 +575,30 @@ pub fn checkpoint(dir: &Path) -> (u64, Option<SystemTime>) {
 }
 
 pub fn inspect(id: &str, json: bool) -> Result<()> {
-    let d = queue::root().join(id);
+    let dir = queue::root().join(id);
+    if json {
+        println!("{}", record(&dir, id)?);
+    } else {
+        for (k, v) in details(&dir, id)? {
+            println!("{k:20} {v}");
+        }
+    }
+    Ok(())
+}
+
+/// What inspect knows about job ID in DIR, as one JSON object.
+pub fn record(dir: &Path, id: &str) -> Result<String> {
+    let fields: Vec<_> = details(dir, id)?
+        .iter()
+        .map(|(k, v)| format!("\"{k}\":{v}"))
+        .collect();
+    Ok(format!("{{{}}}", fields.join(",")))
+}
+
+fn details(d: &Path, id: &str) -> Result<Vec<(&'static str, String)>> {
     let job = queue::decode(&queue::read_job_file(&d.join("command"))?)?;
     let meta = job.meta;
-    let (bytes, written) = checkpoint(&d);
+    let (bytes, written) = checkpoint(d);
     let age = written.and_then(|t| t.elapsed().ok()).map(|t| t.as_secs());
     // Job IDs record their submission time in nanoseconds.
     let submitted = id[2..].parse::<u128>().map_or(0, |n| n / 1_000_000_000);
@@ -592,23 +622,23 @@ pub fn inspect(id: &str, json: bool) -> Result<()> {
             ),
         ),
         ("description", quote(&meta.description)),
-        ("state", quote(phase(&d, job.request.gpu))),
-        ("status", quote(&state(&d, job.request.gpu))),
-        ("result", json_text(read(&d, "result"))),
-        ("exit_code", json_number(&d, "exit")),
-        ("signal", json_number(&d, "signal")),
-        ("oom", json_oom(&d)),
+        ("state", quote(phase(d, job.request.gpu))),
+        ("status", quote(&state(d, job.request.gpu))),
+        ("result", json_text(read(d, "result"))),
+        ("exit_code", json_number(d, "exit")),
+        ("signal", json_number(d, "signal")),
+        ("oom", json_oom(d)),
         (
             "started",
             (d.join("started_at").exists() || d.join("started").exists()).to_string(),
         ),
-        ("start_error", json_text(read(&d, "start_error"))),
-        ("host", json_text(host(&d))),
-        ("progress", json_text(progress(&d))),
+        ("start_error", json_text(read(d, "start_error"))),
+        ("host", json_text(host(d))),
+        ("progress", json_text(progress(d))),
         ("submitted_at", submitted.to_string()),
-        ("started_at", json_number(&d, "started_at")),
-        ("finished_at", json_number(&d, "finished_at")),
-        ("priority", quote(&read(&d, "priority"))),
+        ("started_at", json_number(d, "started_at")),
+        ("finished_at", json_number(d, "finished_at")),
+        ("priority", quote(&read(d, "priority"))),
         (
             "checkpoint",
             quote(if job.criu {
@@ -630,7 +660,7 @@ pub fn inspect(id: &str, json: bool) -> Result<()> {
             quote(&match (job.interval, meta.preflight) {
                 (0, _) => "none".into(),
                 (_, Some(0)) => "off".into(),
-                _ => Some(read(&d, queue::PREFLIGHT))
+                _ => Some(read(d, queue::PREFLIGHT))
                     .filter(|state| !state.is_empty())
                     .unwrap_or_else(|| "pending".into()),
             }),
@@ -647,13 +677,13 @@ pub fn inspect(id: &str, json: bool) -> Result<()> {
         "input_bytes",
         "retries",
     ] {
-        fields.push((key, number(&d, key).to_string()));
+        fields.push((key, number(d, key).to_string()));
     }
     // Workers measure these only for jobs in a cgroup of their own.
     for key in [HELD, "peak_held_bytes"] {
-        fields.push((key, json_number(&d, key)));
+        fields.push((key, json_number(d, key)));
     }
-    let waiting: Vec<_> = waiting(&d)
+    let waiting: Vec<_> = waiting(d)
         .iter()
         .map(|(host, lasting, reason)| {
             format!(
@@ -664,21 +694,7 @@ pub fn inspect(id: &str, json: bool) -> Result<()> {
         })
         .collect();
     fields.push(("waiting", format!("[{}]", waiting.join(","))));
-    if json {
-        println!(
-            "{{{}}}",
-            fields
-                .iter()
-                .map(|(k, v)| format!("\"{k}\":{v}"))
-                .collect::<Vec<_>>()
-                .join(",")
-        );
-    } else {
-        for (k, v) in fields {
-            println!("{k:20} {v}");
-        }
-    }
-    Ok(())
+    Ok(fields)
 }
 
 pub fn clean(age: &str) -> Result<()> {

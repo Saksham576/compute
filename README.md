@@ -78,7 +78,7 @@ clients, including SSH keys and the directories to persist.
 - [Setting up a fleet](docs/setup.md): NixOS and Home Manager modules, SSH
   keys, persistence and a reference of every option
 - [Running jobs](docs/jobs.md): submitting, inputs and outputs, status,
-  logs, waiting, retries, arrays and dependencies
+  logs, waiting, events, retries, arrays and dependencies
 - [Resources and placement](docs/resources.md): resource requests, how the
   scheduler chooses a worker, GPUs and disk space
 - [Managing workers](docs/workers.md): pausing, draining and waking

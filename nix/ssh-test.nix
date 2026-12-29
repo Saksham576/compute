@@ -240,6 +240,43 @@ pkgs.testers.runNixOSTest {
             t.assertEqual(alice(f"cat sample{index}/index").strip(), str(index))
             t.assertIn("data", alice(f"compute logs {element}"))
 
+    with subtest("a client hears of finished jobs, also of those it missed"):
+        # Notes each event, and keeps the last record.
+        handler = 'read -r json; echo "$json" > record; echo "$COMPUTE_EVENT $COMPUTE_EVENT_NOTIFY $COMPUTE_EVENT_TITLE" >> heard'
+        listen = shlex.join([
+            "systemd-run", "--unit=listen", "--collect", "--uid=alice",
+            "--working-directory=/home/alice", "--setenv=HOME=/home/alice",
+            "--setenv=PATH=/run/current-system/sw/bin", "--setenv=COMPUTE_SCHEDULER=worker1",
+            "compute", "events", "--exec", "sh", "-c", handler,
+        ])
+        client.succeed(listen)
+        client.wait_until_succeeds("test -s /home/alice/.local/state/compute/events/worker1", timeout=30)
+        told = alice("compute submit --notify --name told --no-checkpoint -- sh -c 'exit 3'").strip()
+        client.wait_until_succeeds("test -s /home/alice/heard", timeout=60)
+        t.assertEqual("finished 1 told failed\n", alice("cat heard"))
+        record = json.loads(alice("cat record"))
+        t.assertEqual((told, "failed", 3), tuple(record["job"][key] for key in ["id", "state", "exit_code"]))
+        client.succeed("systemctl stop listen.service")
+        sweep = alice(
+            "compute submit --notify --name sweep --array 1-2 --no-checkpoint -- true"
+        ).split()
+        alice(f"compute wait {' '.join(sweep)}")
+        # Events outlive their jobs.
+        alice(f"compute clean {told}")
+        t.assertIn("told failed (failed (exit status: 3), on worker", alice("compute events"))
+        t.assertEqual("finished 1 told failed\n", alice("cat heard"))
+        client.succeed(listen)
+        client.wait_until_succeeds("grep -q ^array /home/alice/heard", timeout=30)
+        t.assertEqual(
+            ["array-finished 1 sweep completed", "finished 0 sweep[1] completed", "finished 0 sweep[2] completed"],
+            sorted(alice("tail -n +2 heard").splitlines()),
+        )
+        client.succeed("systemctl stop listen.service")
+        # On the scheduler, a command would be a way around the key's limits.
+        t.assertIn("runs on a client", client.fail(
+            "su -l alice -c 'ssh -T worker1 compute scheduler events --exec touch /tmp/ran' 2>&1"
+        ))
+
     with subtest("the scheduler can release its input copy once a job starts"):
         held = "sh -c 'cp input copied; while ! test -e finish; do sleep 1; done'"
         job = alice(
@@ -938,7 +975,7 @@ pkgs.testers.runNixOSTest {
         worker1.succeed("systemctl reset-failed compute-dispatch.service")
         worker2.succeed("systemctl stop sshd.service")
         named = alice(
-            "compute submit --host worker2 --wake --input project "
+            "compute submit --host worker2 --wake --input project --notify "
             "--no-checkpoint -- sh -c 'echo once >> runs; cat input; sleep 3'"
         ).strip()
         held = named
@@ -957,11 +994,21 @@ pkgs.testers.runNixOSTest {
         worker2.wait_until_fails(f"test -e {queue}/woken", timeout=30)
         worker2.succeed("systemctl stop sshd.service")
         worker1.succeed(tick, f"test ! -e {central}/{held}/result")
+        # A short absence, as for a reboot, is no news.
+        t.assertNotIn("out of reach", alice("compute events"))
+        worker1.succeed(f"touch -d '-5 min' {central}/unreachable/worker2", tick, tick)
         worker1.fail(f"test -e {queue}/{held}/started")
         t.assertIn("assigned to worker2",alice(f"compute status {held}"))
         worker2.succeed("systemctl start sshd.service")
         worker2.wait_until_succeeds(f"test -e {queue}/{held}/result", timeout=30)
         worker1.succeed(tick, tick, f"grep -qx completed {central}/{held}/result")
+        events = [json.loads(line) for line in alice("compute events --json --since 1h").splitlines()]
+        t.assertEqual(
+            [("worker-lost", True, "worker2", [held]), ("worker-back", True, "worker2", [])],
+            [(e["event"], e["notify"], *e["worker"].values()) for e in events if "worker" in e],
+        )
+        t.assertIn(held, [e["job"]["id"] for e in events if "job" in e])
+        t.assertIn("worker2 is back (its jobs have finished)", alice("compute events"))
         t.assertEqual("data", alice(f"compute logs {named}").strip())
         alice(f"compute fetch {named} collected")
         t.assertEqual("once", alice("cat collected/runs").strip())

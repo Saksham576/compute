@@ -233,6 +233,7 @@ pub fn decode(data: &[u8]) -> Result<Submission> {
                         | "priority"
                         | "time-limit"
                         | "preflight"
+                        | "notify"
                 ) {
                     meta.decode(key, value)?;
                 } else {
@@ -325,6 +326,7 @@ pub fn submit(args: &[OsString]) -> Result<Options> {
             "--host" if host.is_none() => host = Some(value()?.clone()),
             "--no-checkpoint" => job.interval = 0,
             "--no-preflight" => job.meta.preflight = Some(0),
+            "--notify" => job.meta.notify = true,
             "--checkpoint" if value()? == "auto" => {}
             "--interval" => {
                 job.interval = value()?
@@ -2675,6 +2677,9 @@ mod tests {
         // Workers from before preflights would reject the field.
         assert!(!String::from_utf8_lossy(&default.encode()).contains("preflight"));
         assert_eq!(default.meta.preflight, None);
+        assert!(!default.meta.notify);
+        let told = submission(&["--notify", "--", "true"]).unwrap();
+        assert!(decode(&told.encode()).unwrap().meta.notify);
         for (flags, seconds) in [(&["--preflight", "2m"][..], 120), (&["--no-preflight"], 0)] {
             let args: Vec<_> = flags.iter().chain(&["--", "true"]).copied().collect();
             let chosen = submission(&args).unwrap();

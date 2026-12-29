@@ -88,6 +88,17 @@ All client jobs go through one scheduler.
   is no older than the job's command, which the queue writes once the
   inputs are in place. That is an estimate, and receive enforces the
   reserve during the transfer.
+- src/events.rs records what happened to jobs and workers during dispatch
+  passes, in files that outlive the jobs. Their names are times that never
+  go back, so a reader needs only the last one it saw. Record an event
+  before marking it recorded, and an array's before its last element's
+  mark, so that a crash can repeat an event but not lose one.
+- `compute events --exec` runs its command on the client only. Refuse it on
+  the scheduler, where a client key would gain a shell. compute stays
+  unaware of what the command does, such as showing a notification.
+- A client's connection for that opts out of SSH multiplexing, since it can
+  use a key of its own, and of prompts. The client refuses field names
+  other than lower-case letters, since they become variable names.
 - compute-dispatch-keygen.service creates a missing dispatch key as root
   and keeps it owned by compute-scheduler with mode 0400. Its chown
   follows symlinks, so it refuses directories that anyone but root can

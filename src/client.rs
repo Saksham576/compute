@@ -54,6 +54,9 @@ pub fn manage(mut args: Vec<OsString>, client: bool) -> Result<(), Box<dyn Error
     if action == "wait" {
         return wait(&args[1..], remote);
     }
+    if action == "events" {
+        return crate::events::command(&args[1..], remote.as_deref());
+    }
     if action == "fetch" {
         return fetch(&args[1..], remote);
     }
@@ -220,6 +223,9 @@ fn submit(args: &[OsString], remote: Option<OsString>) -> Result<(), Box<dyn Err
     validate_name(target)?;
     if target.starts_with('-') {
         return Err("invalid worker".into());
+    }
+    if job.meta.notify && remote.is_none() && !queue::scheduling() {
+        return Err("--notify needs a scheduler, which records events".into());
     }
     let _root = if let Some((kind, spec)) = nix {
         let (guard, environment) =

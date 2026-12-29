@@ -69,6 +69,7 @@ Bookkeeping:
   --priority LEVEL       high, normal (default) or low
   --time-limit DURATION  Stop the job after this much running time
   --retries N            Rerun a failed job up to N times in the same tree
+  --notify               Ask for a notification when the job or array ends
 
 SIZE takes bytes or a K, M, G or T suffix. DURATION takes seconds or an s,
 m, h or d suffix. Write the job's progress to the file named by
@@ -124,6 +125,31 @@ the order given, or 0. A job's status is its command's exit code, or 128
 plus the signal that ended it, so 137 after running out of memory. It is
 124 after a time limit, 125 if compute could not start the job, 130 if it
 was cancelled and 1 if its worker failed.",
+    },
+    Page {
+        name: "events",
+        group: Group::Jobs,
+        summary: "Show or act on finished jobs and lost workers",
+        usage: "\
+compute events [--follow] [--json] [--since DURATION|CURSOR]
+       compute events --exec COMMAND [ARG...]",
+        details: "\
+List what happened over the last 30 days: jobs and arrays that finished,
+and workers that held jobs while out of reach for five minutes, and their
+return.
+
+  --follow          Go on with new events until interrupted
+  --json            Print one record per event for scripts
+  --since DURATION  Leave out events from longer ago, such as 2h
+  --since CURSOR    Leave out the event with this cursor and those before it
+
+--exec runs COMMAND on this host for each new event, for ever, as a service
+would. COMPUTE_EVENT holds its kind: finished, array-finished, worker-lost
+or worker-back. COMPUTE_EVENT_TITLE and COMPUTE_EVENT_TEXT describe it, and
+COMPUTE_EVENT_NOTIFY is 1 for jobs submitted with --notify. Its JSON record
+is on standard input. Events that happen while this host is asleep or
+offline follow once it is back. If COMMAND fails, compute exits, and the
+next run starts with that event again.",
     },
     Page {
         name: "fetch",

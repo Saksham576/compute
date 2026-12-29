@@ -596,10 +596,22 @@ including when both roles share a filesystem.
 
 ## 9. Notifications and desktop integration · medium
 
-- [ ] Send desktop notifications on completion, failure, worker loss and checkpoint errors.
-- [ ] Add completion hooks, runtime and power statistics.
-- [ ] Expose counts such as “3 running · 2 queued” in Waybar through Home Manager.
-- [ ] Open an optional `compute top` TUI from Waybar with interactive job controls, resource graphs, checkpoint status and live logs across hosts.
+compute's own part stays general. It reports what happened and prints
+figures, and leaves showing them to standard desktop interfaces rather than
+to one bar or notification daemon.
+
+- [x] Record finished jobs and arrays, and workers lost or back, as events
+  on the scheduler. `compute events --exec` runs any command for each on a
+  client, and catches up on those from while the client was away.
+- [x] Let `submit --notify` mark the jobs that someone wants to hear about,
+  so that a queue of small jobs stays quiet.
+- [ ] Show marked events as desktop notifications through Home Manager.
+- [ ] Record checkpoint errors as events. The scheduler learns only a job's
+  state from its worker, so the worker must first report them.
+- [ ] Add runtime and power statistics.
+- [ ] Print counts such as “3 running · 2 queued” in a form that any status
+  bar or widget can read.
+- [ ] Add an optional `compute top` TUI with interactive job controls, resource graphs, checkpoint status and live logs across hosts.
 
 ## 10. Workload-specific conveniences · lower priority
 

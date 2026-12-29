@@ -154,6 +154,48 @@ JSON also has:
 | `waiting` | For a held job, each worker's unmet condition, with `lasting` set for those that will not change by themselves |
 | `dependencies`, `array_index`, `array_id` | See [arrays and dependencies](#arrays) |
 
+### Events and notifications
+
+```sh
+compute submit --notify --name render --input . -- ./render
+compute events --since 2h
+compute events --exec ./tell-me
+```
+
+The scheduler records an event when a job or array finishes. It also
+records when a worker that holds unfinished jobs has been out of reach for
+five minutes, and when that worker is back. Events last 30 days, even if
+their jobs are cleaned. `compute events` lists them, `--follow` goes on
+with new ones and `--json` prints one record per line.
+
+`compute events --exec COMMAND` runs COMMAND on the client for each new
+event, one at a time, until it is stopped. It notes the last event it
+handled under `~/.local/state/compute/events`, so those that happen while
+the client is asleep or offline follow once it is back. The first run
+starts with events from then on. If COMMAND fails, compute exits, and the
+next run repeats that event, so run it as a service that restarts. An event
+can also repeat after a crash.
+
+COMMAND gets the event's JSON record on standard input and these variables:
+
+| Variable | Value |
+|---|---|
+| `COMPUTE_EVENT` | `finished`, `array-finished`, `worker-lost` or `worker-back` |
+| `COMPUTE_EVENT_TITLE`, `COMPUTE_EVENT_TEXT` | A line to show, such as `render failed`, and its details |
+| `COMPUTE_EVENT_NOTIFY` | 1 if someone asked to be told with `--notify`, otherwise 0 |
+| `COMPUTE_EVENT_TIME`, `COMPUTE_EVENT_CURSOR` | When it was recorded, in Unix seconds, and its position for `--since` |
+| `COMPUTE_EVENT_JOB`, `COMPUTE_EVENT_ARRAY` | The ID of the finished job or array |
+| `COMPUTE_EVENT_NAME`, `COMPUTE_EVENT_HOST` | The job's name, if it has one, and the worker |
+| `COMPUTE_EVENT_STATE`, `COMPUTE_EVENT_RESULT` | The job's final `state` and result, such as `failed (exit status: 3)` |
+
+Those that do not apply are unset or empty. The JSON record has the event's `job`,
+as `compute inspect` reports it, or its `array` or `worker`.
+
+`--notify` marks the events of a job that someone wants to hear about, so
+that a queue of small jobs stays quiet. An array is marked once, when its
+last element finishes, and a job that was cancelled is not marked. Events
+of a worker are marked while it holds such a job.
+
 ## Controlling a job
 
 ```sh

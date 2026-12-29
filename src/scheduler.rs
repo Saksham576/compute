@@ -4,6 +4,7 @@
 //! draining or could not start the job, which it removed from its queue
 //! before answering.
 use crate::{
+    events::{self, Contact},
     jobs::read,
     queue::{self, publish},
     select, transfer,
@@ -308,8 +309,17 @@ pub fn worker(action: &str, id: &str, key: &str, host: Option<&str>) -> Result<(
 }
 
 // VERB is queue-poll, or queue-withdraw to ask for an unstarted job back.
-fn collect(dir: &Path, id: &str, host: &str, key: &str, verb: &str) -> Result<()> {
+fn collect(
+    dir: &Path,
+    id: &str,
+    host: &str,
+    key: &str,
+    verb: &str,
+    contact: &mut Contact,
+) -> Result<()> {
     let response = ssh(host).args([verb, id, key]).output()?;
+    // SSH's own failures.
+    contact.answered(host, response.status.code() != Some(255));
     if !response.status.success() {
         return Err("worker unavailable or receipt missing, keeping assignment".into());
     }
@@ -549,7 +559,14 @@ fn stuck(
     Ok(Some(other))
 }
 
-fn dispatch(dir: &Path, id: &str, fleet: &mut select::Fleet) -> Result<()> {
+// The worker's or scheduler's result stands whether or not anyone hears.
+fn announce(id: &str) {
+    if let Err(e) = events::finished(&queue::root(), id) {
+        eprintln!("{id}: cannot record that it finished: {e}");
+    }
+}
+
+fn dispatch(dir: &Path, id: &str, fleet: &mut select::Fleet, contact: &mut Contact) -> Result<()> {
     let route = read(dir, "route");
     let Some((target, wake)) = route.split_once(' ') else {
         return Ok(());
@@ -569,9 +586,10 @@ fn dispatch(dir: &Path, id: &str, fleet: &mut select::Fleet) -> Result<()> {
                 Some(_) => "queue-withdraw",
                 None => "queue-poll",
             };
-            collect(dir, id, host, key, verb)?;
+            collect(dir, id, host, key, verb, contact)?;
         }
         if dir.join("result").exists() {
+            announce(id);
             crate::roots::release(dir)?;
             if !ssh(host)
                 .args(["queue-ack", id, key])
@@ -588,6 +606,7 @@ fn dispatch(dir: &Path, id: &str, fleet: &mut select::Fleet) -> Result<()> {
         }
     }
     if dir.join("result").exists() {
+        announce(id);
         fs::remove_file(dir.join("route"))?;
         File::open(dir)?.sync_all()?;
         return Ok(());
@@ -601,6 +620,7 @@ fn dispatch(dir: &Path, id: &str, fleet: &mut select::Fleet) -> Result<()> {
     let Some(hosts) = candidates(dir, target)? else {
         let error = read(dir, "start_error");
         queue::conclude(dir, &format!("failed to start ({error})"))?;
+        announce(id);
         crate::roots::release(dir)?;
         fs::remove_file(dir.join("route"))?;
         File::open(dir)?.sync_all()?;
@@ -609,6 +629,8 @@ fn dispatch(dir: &Path, id: &str, fleet: &mut select::Fleet) -> Result<()> {
     let data = fs::read(dir.join("command"))?;
     let mut job = queue::decode(&data)?;
     job.meta.priority = read(dir, "priority");
+    // Workers from before notifications reject the field, and none needs it.
+    job.meta.notify = false;
     let data = job.encode();
     let input = read(dir, "input_bytes").parse().unwrap_or(0);
     // Hold the job here until a worker can start it.
@@ -694,18 +716,27 @@ pub fn tick() -> Result<()> {
     jobs.retain(|id| root.join(id).join("route").exists());
     jobs.sort_by_cached_key(|id| queue::rank(&root.join(id)));
     let mut fleet = select::Fleet::default();
+    let mut contact = Contact::default();
     for id in jobs {
         let dir = root.join(&id);
+        if !dir.join("result").exists()
+            && let Some((host, _)) = read(&dir, "assigned").split_once(' ')
+        {
+            contact.holds(host, &id);
+        }
         let Ok(lock) = File::open(&dir) else {
             continue;
         };
         if lock.try_lock().is_err() {
             continue;
         }
-        if let Err(e) = dispatch(&dir, &id, &mut fleet) {
+        if let Err(e) = dispatch(&dir, &id, &mut fleet, &mut contact) {
             eprintln!("{id}: {e}");
             publish(&dir, "progress", e.to_string().as_bytes())?;
         }
+    }
+    if let Err(e) = contact.settle(&root) {
+        eprintln!("cannot record which workers answer: {e}");
     }
     crate::wake::confirm();
     Ok(())

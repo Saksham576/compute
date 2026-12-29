@@ -23,6 +23,7 @@ optional extras.
 | `src/nix.rs`, `src/roots.rs` | Nix environments and garbage collector roots |
 | `src/offer.rs` | Inputs handed to a worker on the client's own host |
 | `src/scheduler.rs`, `src/select.rs`, `src/batch.rs` | Dispatch, placement, arrays and dependencies |
+| `src/events.rs` | What happened to jobs and workers, and running a command for it |
 | `src/queue.rs`, `src/supervise.rs`, `src/jobs.rs` | The worker's queue, its processes, job records and controls |
 | `src/resources.rs`, `src/storage.rs`, `src/reclaim.rs`, `src/btrfs.rs` | Admission, disk budgets, cleanup and job trees |
 | `src/snapshot.rs`, `src/hook.c`, `src/shutdown.rs` | DMTCP checkpoints, their paired files and planned stops |
@@ -34,7 +35,7 @@ optional extras.
 | `src/wake.rs`, `src/power.rs` | Waking workers and returning them to sleep |
 | `nix/nixos.nix`, `nix/scheduler.nix`, `nix/home-manager.nix` | Modules |
 | `nix/*-test.nix`, `nix/check.nix` | NixOS virtual machine tests and the module check |
-| `tests/control.rs`, `tests/queue.rs`, `tests/keeper.rs` | Local scheduling, queue and keeper tests |
+| `tests/control.rs`, `tests/queue.rs`, `tests/keeper.rs`, `tests/events.rs` | Local scheduling, queue, keeper and event tests |
 
 [AGENTS.md](../AGENTS.md) records design decisions and invariants in more
 detail.
@@ -87,7 +88,7 @@ NixOS virtual machines with KVM. Run one alone with
 | `vm` | A queue on Btrfs: path activation, planned stops, failed snapshots and checkpoints, crashes, reboots, disk quotas, multi-process jobs, memory measurements, the job sandbox, restore tests, restores that fail or hang and falling back to an older checkpoint |
 | `criu` | CRIU jobs without a GPU, with Yama's `ptrace_scope` at 1: capabilities, stops, crashes, reboots, pause, cancel, tampered images and records, and falling back to an older checkpoint when a restore fails or hangs |
 | `gpu` | The GPU queue with real CRIU and a test double for the CUDA driver, including automatic parking and recovery after a fresh boot |
-| `ssh` | A client and two workers, one of them also the scheduler, over real OpenSSH and rsync: staging, shared and offered inputs, unchanged inputs in results and the space they save, snapshots, arrays, dependencies, placement, draining, lost connections, a full disk, key restrictions and a signed Nix package |
+| `ssh` | A client and two workers, one of them also the scheduler, over real OpenSSH and rsync: staging, shared and offered inputs, unchanged inputs in results and the space they save, snapshots, arrays, dependencies, placement, draining, lost connections, a full disk, events, key restrictions and a signed Nix package |
 | `power` | Returning a worker that compute woke to power-off or suspension, with a job, a login, an inhibitor, a desktop session's hints and an RTC alarm |
 | `local` | The Python tests as an ordinary user, with a queue that takes the reflink backend and the pinned nixpkgs offline |
 | `module` | Module evaluation and generated configuration |

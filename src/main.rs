@@ -7,6 +7,7 @@ mod client;
 mod clock;
 mod compat;
 mod criu;
+mod events;
 mod gate;
 mod help;
 mod jobs;
