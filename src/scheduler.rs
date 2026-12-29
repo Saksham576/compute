@@ -58,6 +58,9 @@ const RELEASED: &str = "input_released";
 /// elements and retries share their source's origin, so a worker that
 /// already holds those inputs needs no second copy.
 pub const ORIGIN: &str = "origin";
+/// The key of the copy of a job's inputs that the submitting host's own
+/// worker took. Only that worker knows it.
+pub const OFFER: &str = "offer";
 
 /// The origin of the inputs of the job in DIR. Jobs from before origins
 /// were recorded are their own.
@@ -121,7 +124,8 @@ pub fn fork_input(source: &str) -> Result<String> {
 }
 
 /// Hold a job for placement. ORIGIN names the job whose original inputs
-/// INPUT copies, if not its own.
+/// INPUT copies, if not its own. OFFER names the copy of INPUT that the
+/// client handed to the worker on its own host, if any.
 pub fn hold(
     data: &[u8],
     input: Option<&str>,
@@ -129,9 +133,12 @@ pub fn hold(
     target: &str,
     wake: bool,
     release: bool,
+    offer: Option<&str>,
 ) -> Result<String> {
-    let result = eligible(target)
-        .and_then(|_| crate::batch::submit(data, input, origin, target, wake, release));
+    let result = offer
+        .map_or(Ok(()), token)
+        .and_then(|()| eligible(target))
+        .and_then(|_| crate::batch::submit(data, input, origin, target, wake, release, offer));
     if result.is_err()
         && let Some(key) = input
     {
@@ -171,30 +178,42 @@ fn release_input(dir: &Path) -> Result<()> {
 
 // Stage the inputs of job ID in DIR on HOST. A worker that already holds
 // inputs from the same origin copies them locally instead of receiving
-// them again, and one that receives them keeps a copy for the next job.
-// Workers that predate this refuse both requests and receive every copy.
+// them again, and one that receives them keeps a copy for the next job. A
+// worker on the submitting host may hold a copy that the client offered it,
+// and receives only what differs. Workers that predate this refuse all of
+// these requests and receive every copy.
 fn stage_inputs(dir: &Path, id: &str, host: &str) -> Result<String> {
     let shared = read(dir, "input_bytes").parse::<u64>().unwrap_or(0) > 0;
     let origin = origin(dir);
-    let quiet = |verb: &str, key: &str| {
+    let key = transfer::upload_token()?;
+    let quiet = |verb: &str, subject: &str| {
         ssh(host)
-            .args([verb, &origin, key])
+            .args([verb, subject, &key])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|status| status.success())
     };
-    if shared {
-        let key = transfer::upload_token()?;
-        if quiet("queue-reuse", &key) {
-            eprintln!("compute: {id} reuses the inputs of {origin} already on {host}");
-            return Ok(key);
-        }
+    if shared && quiet("queue-reuse", &origin) {
+        eprintln!("compute: {id} reuses the inputs of {origin} already on {host}");
+        return Ok(key);
     }
-    let key = transfer::stage(queue::DEFAULT_ROOT, Some(host.as_ref()), &dir.join("work"))?;
+    let offer = read(dir, OFFER);
+    let offered = shared && token(&offer).is_ok() && quiet("queue-claim", &offer);
+    if offered {
+        eprintln!("compute: {id} was submitted on {host}, which has its inputs");
+    }
+    let work = dir.join("work");
+    transfer::stage_as(
+        &key,
+        queue::DEFAULT_ROOT,
+        Some(host.as_ref()),
+        &work,
+        offered,
+    )?;
     if shared {
-        quiet("queue-keep", &key);
+        quiet("queue-keep", &origin);
     }
     Ok(key)
 }

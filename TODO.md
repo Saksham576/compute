@@ -29,7 +29,6 @@ Checked items track implementation. Hardware validation is tracked separately.
 | 1 | Run CUDA jobs through the deployed keeper on auseklis, then restore one after a real reboot | §8.6 |
 | 2 | Verify a real return to sleep on auseklis after a wake | §6 |
 | 3 | Measure desktop and server responsiveness, then tune CPU and GPU responses | §8.4–§8.6 |
-| 4 | Avoid the second input transfer when a job runs on the submitting host | §5 |
 
 Real-host steps need someone at the machines, so code work can continue
 between them. The scheduler withdraws unstarted jobs and the worker now
@@ -256,10 +255,15 @@ on the original worker for reconciliation. The SSH VM tests both paths.
   that it started. A handback needs the copy until then. This is opt-in
   with `--release-input`, since manual retry and forks (storage steps 6
   and 8) use the copy.
-- [ ] Avoid the second transfer when a job runs on the submitting host.
-  Only the scheduler reaches workers, so its input crosses the network
-  twice. Retry from a pristine snapshot on the worker could also let the
-  scheduler drop its copy by default.
+- [x] Avoid the second transfer when a job runs on the submitting host.
+  Only the scheduler reaches workers, so its input crossed the network
+  twice. The client now offers its input to the local worker as well, and
+  the scheduler sends only what differs from its own copy. The SSH VM
+  counts the bytes a worker receives and changes an offered file.
+- [ ] Retry from a pristine snapshot on the worker, which could let the
+  scheduler drop its copy of the inputs by default.
+- [ ] Fetch a result straight from the local worker when the job ran on
+  the fetching host. It still returns through the scheduler.
 - [x] Test a lost withdrawal response and an interrupted delivery, as
   after a scheduler or worker restart mid-handoff. A worker now discards a
   delivery that never reached its queue when its staged input or a partial

@@ -27,6 +27,11 @@ fn stale_input(name: &str, changed: i64, now: i64) -> bool {
         && now.saturating_sub(changed) > 3600
 }
 
+// An offer that no job claimed, or that was left behind by one that did.
+fn stale_offer(name: &str, changed: i64, now: i64) -> bool {
+    crate::offer::is_offer(name) && now.saturating_sub(changed) > 86400
+}
+
 // Rename kept inputs out of use before removing them, since an interrupted
 // removal would otherwise leave a partial tree to serve later jobs.
 fn retire_input(root: &Path, name: &str) -> io::Result<()> {
@@ -74,14 +79,21 @@ pub fn run(root: &Path, scheduler: bool) -> io::Result<()> {
                 crate::transfer::discard(&entry.path())?;
             } else if !scheduler && stale_input(&name, changed, now) {
                 retire_input(root, &name)?;
+            } else if !scheduler && stale_offer(&name, changed, now) {
+                crate::btrfs::remove(&entry.path())?;
             }
         }
-        // Kept inputs only save transfers, so they go first.
+        // Kept inputs and offers only save transfers, so they go first.
         if !scheduler && crate::storage::available(root)? == 0 {
             for entry in fs::read_dir(root)?.collect::<io::Result<Vec<_>>>()? {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if entry.file_type()?.is_dir() && stale_input(&name, 0, i64::MAX) {
+                if !entry.file_type()?.is_dir() {
+                    continue;
+                }
+                if stale_input(&name, 0, i64::MAX) {
                     retire_input(root, &name)?;
+                } else if stale_offer(&name, 0, i64::MAX) {
+                    crate::btrfs::remove(&entry.path())?;
                 }
             }
         }
@@ -137,6 +149,15 @@ mod tests {
         assert!(stale_input(&format!(".input-{name}.removed"), 0, 3601));
         assert!(!stale_input(&format!(".input-{name}"), 1, 3601));
         assert!(!stale_input(".input-other", 0, 3601));
+    }
+
+    #[test]
+    fn offers_expire_after_a_day() {
+        let name = format!(".offer-{}", "a".repeat(32));
+        assert!(stale_offer(&name, 0, 86401));
+        assert!(stale_offer(&format!("{name}.partial"), 0, 86401));
+        assert!(!stale_offer(&name, 1, 86401));
+        assert!(!stale_offer(".offer-other", 0, 86401));
     }
 
     #[test]

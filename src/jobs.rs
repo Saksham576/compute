@@ -870,6 +870,7 @@ pub fn action(action: &str, id: &str, extra: Option<&str>) -> Result<()> {
                     host,
                     wake == "1",
                     release,
+                    None,
                 )?
             } else {
                 queue::enqueue(&command, Some(&token))?

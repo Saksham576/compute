@@ -45,18 +45,26 @@ pub fn receive(cmd: &mut Command, dir: &Path) -> Result<()> {
     }
 }
 
-fn rsync(source: &OsStr, destination: &OsStr) -> Command {
+// With OFFERED, the receiver links the files it already holds in the offer
+// claimed for that upload, once their checksums match.
+fn rsync(source: &OsStr, destination: &OsStr, offered: Option<&str>) -> Command {
     let mut cmd = Command::new("rsync");
-    cmd.args(["-rltp", "--safe-links", "--chmod=Du+rwx", "--fsync", "--"])
-        .arg(source)
-        .arg(destination);
+    cmd.args(["-rltp", "--safe-links", "--chmod=Du+rwx", "--fsync"]);
+    if let Some(key) = offered {
+        cmd.arg("--checksum")
+            .arg(format!("--link-dest={}", crate::offer::basis(key)));
+    }
+    cmd.arg("--").arg(source).arg(destination);
     cmd
 }
 
 fn copy(source: &OsStr, destination: &OsStr, local: Option<&Path>) -> Result<()> {
-    let mut cmd = rsync(source, destination);
+    run(&mut rsync(source, destination, None), local)
+}
+
+fn run(cmd: &mut Command, local: Option<&Path>) -> Result<()> {
     if let Some(dir) = local {
-        return receive(&mut cmd, dir);
+        return receive(cmd, dir);
     }
     let status = cmd.status()?;
     if !status.success() {
@@ -72,6 +80,20 @@ pub fn upload_token() -> Result<String> {
 }
 
 pub fn stage(root: &str, host: Option<&OsStr>, input: &Path) -> Result<String> {
+    let token = upload_token()?;
+    stage_as(&token, root, host, input, false)?;
+    Ok(token)
+}
+
+/// Copy INPUT to the upload TOKEN. If the receiver holds an OFFERED copy of
+/// it, send only what differs.
+pub fn stage_as(
+    token: &str,
+    root: &str,
+    host: Option<&OsStr>,
+    input: &Path,
+    offered: bool,
+) -> Result<()> {
     let input = input.canonicalize()?;
     if !input.is_dir() {
         return Err("input must be a directory".into());
@@ -79,15 +101,16 @@ pub fn stage(root: &str, host: Option<&OsStr>, input: &Path) -> Result<String> {
     if host.is_none() && queue::root().canonicalize()?.starts_with(&input) {
         return Err("input directory contains the worker queue".into());
     }
-    let token = upload_token()?;
     let dest = location(root, host, &format!(".upload-{token}"))?;
     let bytes = crate::jobs::size(&input);
     if let Some(host) = host {
-        if crate::storage::remote(
-            host.to_str().ok_or("invalid alias")?,
-            root == queue::DEFAULT_ROOT,
-            "queue",
-        )? <= bytes
+        // An offered copy already has its space.
+        if !offered
+            && crate::storage::remote(
+                host.to_str().ok_or("invalid alias")?,
+                root == queue::DEFAULT_ROOT,
+                "queue",
+            )? <= bytes
         {
             return Err("insufficient disk space for input".into());
         }
@@ -103,14 +126,15 @@ pub fn stage(root: &str, host: Option<&OsStr>, input: &Path) -> Result<String> {
     } else {
         None
     };
-    if let Err(err) = copy(&source, &dest, host.is_none().then(queue::root).as_deref()) {
+    let mut cmd = rsync(&source, &dest, offered.then_some(token));
+    if let Err(err) = run(&mut cmd, host.is_none().then(queue::root).as_deref()) {
         // A remote host reclaims an abandoned upload after a day.
         if host.is_none() && Path::new(&dest).symlink_metadata().is_ok() {
             crate::btrfs::remove(Path::new(&dest))?;
         }
         return Err(err);
     }
-    Ok(token)
+    Ok(())
 }
 
 /// A worker's copy of the original inputs that jobs with ORIGIN share, kept
@@ -126,8 +150,8 @@ fn shared(origin: &str, key: &str) -> Result<()> {
     crate::scheduler::token(key)
 }
 
-// Make a new tree durable before anything refers to it.
-fn sync(path: &Path) -> io::Result<()> {
+/// Make a new tree durable before anything refers to it.
+pub fn sync(path: &Path) -> io::Result<()> {
     let status = Command::new("sync").arg("-f").arg(path).status()?;
     if !status.success() {
         return Err(io::Error::other(format!("cannot sync {}", path.display())));
@@ -257,7 +281,7 @@ pub fn discard(target: &Path) -> io::Result<()> {
 pub fn pull(host: &str, part: &str, dest: &Path, dir: &Path) -> Result<()> {
     let source = location(queue::DEFAULT_ROOT, Some(host.as_ref()), part)?;
     fs::create_dir(dest)?;
-    let mut cmd = rsync(&source, dest.as_os_str());
+    let mut cmd = rsync(&source, dest.as_os_str(), None);
     let config = crate::scheduler::SSH_CONFIG;
     if Path::new(config).is_file() {
         cmd.env("RSYNC_RSH", format!("ssh -F {config}"));

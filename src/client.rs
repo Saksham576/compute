@@ -230,9 +230,16 @@ fn submit(args: &[OsString], remote: Option<OsString>) -> Result<(), Box<dyn Err
         None
     };
     let data = job.encode();
+    // The worker on this host takes a copy meanwhile, in case the job runs
+    // here.
+    let offer = input
+        .as_ref()
+        .filter(|_| remote.is_some())
+        .and_then(|path| crate::offer::start(path.as_ref(), target));
     let mut upload = input
         .map(|path| transfer::stage(queue::SCHEDULER_ROOT, remote.as_deref(), path.as_ref()))
         .transpose()?;
+    let offer = offer.and_then(crate::offer::Offer::settle);
     let Some(host) = remote else {
         let id = if queue::scheduling() {
             let mut origin = None;
@@ -247,6 +254,7 @@ fn submit(args: &[OsString], remote: Option<OsString>) -> Result<(), Box<dyn Err
                 target,
                 wake,
                 release,
+                None,
             )?
         } else if fork.is_some() {
             return Err("--input-from needs a scheduler".into());
@@ -263,7 +271,12 @@ fn submit(args: &[OsString], remote: Option<OsString>) -> Result<(), Box<dyn Err
         .arg(if wake { "1" } else { "0" })
         // The scheduler clones a job's inputs in place of an upload.
         .args(upload.or(fork))
-        .args(release.then_some("release"));
+        .args(if release {
+            Some("release")
+        } else {
+            offer.as_ref().map(|_| "keep")
+        })
+        .args(offer);
     let mut ssh = ssh.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
     let mut stdin = ssh.stdin.take().unwrap();
     let sent = stdin

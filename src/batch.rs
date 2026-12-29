@@ -55,6 +55,7 @@ pub fn submit(
     target: &str,
     wake: bool,
     release: bool,
+    offer: Option<&str>,
 ) -> Result<String> {
     let root = queue::root();
     let _guard = lock(&root)?;
@@ -125,6 +126,10 @@ pub fn submit(
             }
             if release && input.is_some() {
                 queue::publish(&root.join(id), scheduler::RELEASE, b"")?;
+            }
+            // Whichever element reaches the submitting host first takes it.
+            if let Some(offer) = offer.filter(|_| input.is_some()) {
+                queue::publish(&root.join(id), scheduler::OFFER, offer.as_bytes())?;
             }
         }
         Ok(())

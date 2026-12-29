@@ -188,6 +188,12 @@ practical and ordinary commands such as `compute status` over SSH.
   compute-dispatch-keygen.service creates a missing dispatch key as root
   and keeps it owned by compute-scheduler with mode 0400. Its chown follows
   symlinks, so it refuses directories that anyone but root can change.
+- src/offer.rs hands a client's input to the worker on its own host while
+  it uploads, over /run/compute-offer. The client passes open files, so
+  the worker's account needs no access to its directories. The offer only
+  saves a transfer, and the scheduler's copy stays the job's input: the
+  worker renames the offer to the upload's key, so that no other upload can
+  link its files, and rsync links those whose checksums match.
 
 - src/power.rs returns a worker that compute woke to the state it left.
   A systemd-sleep hook and a shutdown unit record that state as root in

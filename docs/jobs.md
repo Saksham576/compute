@@ -73,6 +73,15 @@ jobs can share one upload. A worker receives inputs that jobs share only
 once, and keeps a copy that jobs cannot see until an hour after the last
 job used it, or until it runs short of space.
 
+Submitting from a host that is itself a worker saves a transfer if the job
+runs there. While the input uploads, the client also hands it to the local
+worker, and the scheduler later sends only what differs from its own copy.
+The two copies share their blocks where the filesystem can, as on Btrfs.
+The worker declines if it is paused by hand or draining, or if such copies
+would fill more than a quarter of its free space, and drops an unused one
+after a day. Name workers after their hosts, since a job submitted with
+`--host` for another name gets no local copy.
+
 `--release-input` lets the scheduler drop its copy of the inputs once the
 worker reports the job running. Such a job cannot be retried from its
 inputs or used with `--input-from`.

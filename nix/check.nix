@@ -47,6 +47,8 @@ assert !(services.compute-pressure.environment ? COMPUTE_GPU_MONITOR);
 assert !(services ? compute-return) && !host.config.security.polkit.enable;
 assert
   builtins.match ".*ramReserve=auto.*" host.config.environment.etc."compute/capacity".text != null;
+assert host.config.systemd.sockets.compute-offer.socketConfig.ListenStream == "/run/compute-offer";
+assert services."compute-offer@".serviceConfig.User == "tester";
 pkgs.runCommand "compute-module-check" { } ''
   mkdir "$out"
   cp ${units."compute-pressure.service".unit}/compute-pressure.service "$out/"

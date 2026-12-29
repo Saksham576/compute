@@ -41,6 +41,16 @@ let
             print("beat", file=output)
         time.sleep(0.2)
   '';
+  # A user who submits through worker1.
+  submitter = {
+    users.users.alice.isNormalUser = true;
+    programs.ssh.knownHosts.worker1.publicKey = keys.snakeOilEd25519PublicKey;
+    programs.ssh.extraConfig = ''
+      Host worker1
+        User compute-scheduler
+        StrictHostKeyChecking yes
+    '';
+  };
   worker = {
     nix.extraOptions = "!include /etc/compute-test-signing.conf";
     imports = [ module ];
@@ -106,6 +116,10 @@ pkgs.testers.runNixOSTest {
       };
     };
     worker2 = pkgs.lib.recursiveUpdate worker {
+      imports = [
+        module
+        submitter
+      ];
       services.compute.worker.maxJobs = 2;
       services.compute.worker.returnToSleep.enable = true;
       # Further jobs need room beside the guest's own activity.
@@ -117,20 +131,14 @@ pkgs.testers.runNixOSTest {
       ];
     };
     client = {
+      imports = [ submitter ];
       nix.settings.secret-key-files = [ "/run/compute-signing-key" ];
       virtualisation.additionalPaths = [ demo ];
-      users.users.alice.isNormalUser = true;
       environment.systemPackages = [
         package
         pkgs.rsync
       ];
       environment.variables.COMPUTE_SCHEDULER = "worker1";
-      programs.ssh.knownHosts.worker1.publicKey = keys.snakeOilEd25519PublicKey;
-      programs.ssh.extraConfig = ''
-        Host worker1
-          User compute-scheduler
-          StrictHostKeyChecking yes
-      '';
     };
   };
 
@@ -168,10 +176,11 @@ pkgs.testers.runNixOSTest {
     )
     worker2.wait_for_unit("compute-slot-2.path")
     client.wait_for_unit("multi-user.target")
-    client.succeed(
-        "install -d -o alice -m 700 /home/alice/.ssh",
-        "install -o alice -m 600 ${keys.snakeOilPrivateKey} /home/alice/.ssh/id_ecdsa",
-    )
+    for host in [client, worker2]:
+        host.succeed(
+            "install -d -o alice -m 700 /home/alice/.ssh",
+            "install -o alice -m 600 ${keys.snakeOilPrivateKey} /home/alice/.ssh/id_ecdsa",
+        )
 
     with subtest("scheduler and worker have separate credentials and state"):
         worker1.wait_for_unit("compute-dispatch-keygen.service")
@@ -287,6 +296,44 @@ pkgs.testers.runNixOSTest {
         t.assertEqual(alice(f"compute logs {again}").strip(), "data")
         t.assertEqual(worker2.succeed(f"cat {kept}"), "data\n")
         for job in members + [fork, again]:
+            alice(f"compute clean {job}")
+
+    with subtest("a job that runs where it was submitted receives only what differs"):
+        def local(command):
+            return worker2.succeed(f"su -l alice -c {shlex.quote(f'COMPUTE_SCHEDULER=worker1 {command}')}").strip()
+
+        received = "cat /sys/class/net/eth1/statistics/rx_bytes"
+        local("mkdir -p big/sub && head -c 16M /dev/urandom > big/sub/data && echo data > big/input")
+        local("sh -c 'echo cat input > big/run && chmod 750 big/run && ln -s input big/link'")
+        digest = local("sha256sum big/sub/data").split()[0]
+        # Only a job that may run here is worth a copy. Hold both jobs on the
+        # scheduler meanwhile, since a pause would reach the worker too.
+        worker1.succeed(f"touch {central}/paused")
+        away = local("compute submit --host worker1 --input big --no-checkpoint -- true")
+        worker2.fail(f"ls -d {queue}/.offer-*")
+        here = local("compute submit --host worker2 --input big --no-checkpoint -- sh -c './run; cat link; sha256sum sub/data'")
+        offer = worker2.succeed(f"ls -d {queue}/.offer-*").strip()
+        t.assertEqual(worker2.succeed(f"stat -c '%U %a' {offer}/run").strip(), "compute-worker 750")
+        worker2.fail(f"su -l alice -c 'ls {offer}'")
+        # The scheduler's copy decides, even if a file looks unchanged.
+        worker2.succeed(
+            f"touch -r {offer}/input /tmp/time",
+            f"echo fake > {offer}/input",
+            f"touch -r /tmp/time {offer}/input",
+        )
+        before = int(worker2.succeed(received))
+        worker1.succeed(f"rm {central}/paused", tick)
+        alice(f"timeout 150 compute wait {here}")
+        t.assertLess(int(worker2.succeed(received)) - before, 4 << 20)
+        t.assertEqual(alice(f"compute logs {here}").split(), ["data", "data", digest, "sub/data"])
+        worker1.succeed(
+            f"journalctl -u compute-dispatch.service -o cat | grep -F '{here} was submitted on worker2'"
+        )
+        # The copy that later jobs reuse replaces it.
+        worker2.fail(f"ls -d {queue}/.offer-*")
+        t.assertEqual(worker2.succeed(f"cat {queue}/.input-{here}/tree/input"), "data\n")
+        alice(f"timeout 150 compute wait {away}")
+        for job in [away, here]:
             alice(f"compute clean {job}")
 
     with subtest("a running job's working tree can be fetched from a snapshot"):

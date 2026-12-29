@@ -13,6 +13,7 @@ mod jobs;
 mod keeper;
 mod landlock;
 mod nix;
+mod offer;
 mod power;
 mod pressure;
 mod queue;
@@ -197,7 +198,13 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
                 }
             }
         };
+        // Older clients leave out what follows, and older schedulers ignore
+        // the offer.
         let release = args.next().is_some_and(|arg| arg == "release");
+        let offer = args
+            .next()
+            .map(|key| key.into_string().map_err(|_| INVALID))
+            .transpose()?;
         println!(
             "{}",
             scheduler::hold(
@@ -207,6 +214,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
                 &target,
                 wake == "1",
                 release,
+                offer.as_deref(),
             )?
         );
         return Ok(ExitCode::SUCCESS);
@@ -228,8 +236,19 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
         if first == "queue-reuse" {
             transfer::reuse(&origin, &key)?;
         } else {
-            transfer::keep(&origin, &key)?;
+            let kept = transfer::keep(&origin, &key);
+            // The kept copy serves later jobs from now on.
+            offer::discard(&key)?;
+            kept?;
         }
+        return Ok(ExitCode::SUCCESS);
+    }
+    if first == "queue-offer" {
+        offer::serve()?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if first == "queue-claim" {
+        offer::claim(&word(&mut args)?, &word(&mut args)?)?;
         return Ok(ExitCode::SUCCESS);
     }
     if first == "worker-control" {

@@ -415,6 +415,21 @@ in
       ++ map (name: "d ${rootDir}/${name} 0755 root root -") slots
       ++ lib.optional returning "d ${powerDir} 0755 root root -"
     );
+    # Clients on this host hand the worker a copy of what they submit. Any
+    # local user may, since an offer reaches only the job whose client named
+    # it, and rsync checks it against the scheduler's copy.
+    systemd.sockets = lib.mkIf hasQueue {
+      compute-offer = {
+        description = "Take inputs submitted on this host";
+        wantedBy = [ "sockets.target" ];
+        socketConfig = {
+          ListenStream = "/run/compute-offer";
+          SocketMode = "0666";
+          Accept = true;
+          MaxConnections = 16;
+        };
+      };
+    };
     systemd.paths = lib.mkIf hasQueue (
       lib.optionalAttrs returning {
         # The scheduler confirms each wake it caused.
@@ -516,6 +531,28 @@ in
             PrivateTmp = true;
             PrivateNetwork = true;
             NoNewPrivileges = true;
+          };
+        };
+      }
+      // lib.optionalAttrs hasQueue {
+        "compute-offer@" = {
+          description = "Take an input submitted on this host";
+          unitConfig.CollectMode = "inactive-or-failed";
+          serviceConfig = {
+            User = queueUser;
+            ExecStart = "${lib.getExe' cfg.package "compute"} queue-offer";
+            StandardInput = "socket";
+            StandardOutput = "journal";
+            Slice = "compute.slice";
+            RuntimeMaxSec = "1h";
+            ProtectSystem = "strict";
+            ProtectHome = true;
+            PrivateDevices = true;
+            PrivateNetwork = true;
+            PrivateTmp = true;
+            NoNewPrivileges = true;
+            ReadWritePaths = [ queueDir ];
+            UMask = "0077";
           };
         };
       }

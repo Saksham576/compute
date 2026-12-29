@@ -1,4 +1,5 @@
-//! The messages between a CRIU job's supervisor and compute-keeper.
+//! The messages between a CRIU job's supervisor and compute-keeper, and
+//! between a client and the worker on its host in src/offer.rs.
 //!
 //! Each message is a list of fields, each a byte string without NUL bytes,
 //! framed by its length on a Unix stream socket. A message can carry open

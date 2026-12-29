@@ -36,8 +36,16 @@ fn rsync_target<'a>(args: &[&'a str], root: &str) -> Option<(bool, &'a str)> {
     };
     // The options the client sets, then the protocol capabilities after "e.".
     let (short, capabilities) = flags.strip_prefix('-')?.split_once("e.")?;
+    // An upload may link files from the offer claimed for it, after comparing
+    // checksums.
+    let (options, offered) = match options {
+        [rest @ .., "--link-dest", basis] if !sender => (rest, Some(*basis)),
+        rest => (rest, None),
+    };
+    let flags: &[u8] = if offered.is_some() { b"ltprc" } else { b"ltpr" };
     if short.is_empty()
-        || !short.bytes().all(|b| b"ltpr".contains(&b))
+        || !short.bytes().all(|b| flags.contains(&b))
+        || (offered.is_some() && !short.contains('c'))
         || !capabilities.bytes().all(|b| b.is_ascii_alphabetic())
         || !options
             .iter()
@@ -57,7 +65,9 @@ fn rsync_target<'a>(args: &[&'a str], root: &str) -> Option<(bool, &'a str)> {
             .unwrap_or(id);
         queue::is_id(id)
     } else {
-        relative.strip_prefix(".upload-").is_some_and(hex32)
+        relative.strip_prefix(".upload-").is_some_and(|key| {
+            hex32(key) && offered.is_none_or(|basis| basis == crate::offer::basis(key))
+        })
     };
     valid.then_some((sender, relative))
 }
@@ -96,6 +106,7 @@ pub fn serve(role: &str) -> Result<()> {
                 "queue-withdraw",
                 "queue-ack",
                 "queue-reuse",
+                "queue-claim",
                 "queue-keep",
                 "queue-woken",
                 "worker-control",
@@ -152,6 +163,28 @@ mod tests {
         )));
         assert!(allowed(&format!(
             "--sender -ltpre.iLsfxCIvu --safe-links . {root}/{ID}/"
+        )));
+        // An upload links files only from its own offer, by checksum.
+        let offer = format!("../.offer-{}", "a".repeat(32));
+        assert!(allowed(&format!(
+            "-ltprce.iLsfxCIvu --safe-links --fsync --link-dest {offer} . {upload}"
+        )));
+        for (flags, basis) in [
+            ("-ltpre.iLsfxCIvu", offer.as_str()),
+            ("-ltprce.iLsfxCIvu", "/home"),
+            ("-ltprce.iLsfxCIvu", "../.offer-x"),
+            (
+                "-ltprce.iLsfxCIvu",
+                &format!("../.offer-{}", "b".repeat(32)),
+            ),
+            ("-ltprce.iLsfxCIvu", &format!("../{ID}/work")),
+        ] {
+            assert!(!allowed(&format!(
+                "{flags} --safe-links --fsync --link-dest {basis} . {upload}"
+            )));
+        }
+        assert!(!allowed(&format!(
+            "--sender -ltprce.iLsfxCIvu --safe-links --link-dest {offer} . {root}/{ID}/"
         )));
         assert!(allowed(&format!(
             "--sender -ltpre.iLsfxCIvu --safe-links . {root}/{ID}/work/"
