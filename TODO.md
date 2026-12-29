@@ -295,8 +295,10 @@ on the original worker for reconciliation. The SSH VM tests both paths.
   snapshot. The SSH VM counts the bytes the scheduler receives, and
   changes an input without changing its size or time. A job submitted with
   `--release-input` still returns everything.
-- [ ] Budget only what collection will receive. Its disk check still counts
-  the whole tree, including the inputs it links.
+- [x] Budget only what collection will receive. The worker leaves out files
+  whose change time is before the job arrived. It still counts an input
+  that the job only renamed or linked, and those that restoring the tree
+  copied where the queue lacks native Btrfs snapshots.
 - [ ] Leave the inputs that the client already has out of a fetch too.
 - [ ] Retry from a pristine snapshot on the worker, which could let the
   scheduler drop its copy of the inputs by default. Results would then

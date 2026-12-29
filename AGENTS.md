@@ -84,6 +84,10 @@ All client jobs go through one scheduler.
   not sync links, so transfer::pull syncs the filesystem before the result
   is published. A worker whose gate predates this refuses checksums, and
   the scheduler then copies everything.
+- The disk check before that asks the worker for only the files whose ctime
+  is no older than the job's command, which the queue writes once the
+  inputs are in place. That is an estimate, and receive enforces the
+  reserve during the transfer.
 - compute-dispatch-keygen.service creates a missing dispatch key as root
   and keeps it owned by compute-scheduler with mode 0400. Its chown
   follows symlinks, so it refuses directories that anyone but root can

@@ -854,6 +854,34 @@ pkgs.testers.runNixOSTest {
             f"test $(stat -c %s {central}/{big}/work/out) -eq {100 << 20}",
         )
         worker2.succeed(f"test -e {queue}/{big}/collected")
+
+    with subtest("collection needs no room for the inputs it links"):
+        alice("mkdir bulky && head -c 40M /dev/urandom > bulky/data")
+        bulky = "compute submit --host worker2 --cpus 1 --memory 32M --input bulky --no-checkpoint"
+
+        def return_with_little_room(script):
+            job = alice(f"{bulky} -- sh -c '{script}'").strip()
+            worker1.succeed(tick)
+            worker2.wait_until_succeeds(f"test -e {queue}/{job}/result", timeout=60)
+            # Beyond the 64 MiB held back, 20 MiB remain.
+            worker1.succeed(f"fallocate -l $(( {free} - (84 << 20) )) {filler}", tick)
+            return job
+
+        same = return_with_little_room("cksum < data > sum")
+        worker1.succeed(
+            f"grep -qx completed {central}/{same}/result",
+            f"cd {central}/{same} && test submitted/data -ef work/data && test -s work/sum",
+            f"rm {filler}",
+        )
+        edited = return_with_little_room("echo >> data")
+        worker1.succeed(
+            f"test ! -e {central}/{edited}/received-result",
+            f"grep -q 'insufficient disk space' {central}/{edited}/progress",
+            f"rm {filler}",
+            tick,
+            f"grep -qx completed {central}/{edited}/result",
+            f"test $(stat -c %s {central}/{edited}/work/data) -eq {(40 << 20) + 1}",
+        )
         worker1.succeed("systemctl start compute-dispatch.timer")
 
     with subtest("a job between retries stays with the worker that ran it"):

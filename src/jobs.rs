@@ -163,11 +163,16 @@ fn put(dir: &Path, key: &str, val: u64) {
 }
 
 pub fn size(path: &Path) -> u64 {
+    size_where(path, &|_| true)
+}
+
+// The size of the files at or below PATH that COUNTED accepts.
+fn size_where(path: &Path, counted: &impl Fn(&fs::Metadata) -> bool) -> u64 {
     let Ok(m) = path.symlink_metadata() else {
         return 0;
     };
     if m.is_file() {
-        return m.len();
+        return if counted(&m) { m.len() } else { 0 };
     }
     if !m.is_dir() {
         return 0;
@@ -176,8 +181,23 @@ pub fn size(path: &Path) -> u64 {
         .into_iter()
         .flatten()
         .flatten()
-        .map(|entry| size(&entry.path()))
+        .map(|entry| size_where(&entry.path(), counted))
         .fold(0, u64::saturating_add)
+}
+
+/// The size of the files in the working tree of the job in DIR that may
+/// differ from its inputs. The queue writes the job's command once its
+/// inputs are in place, and a job that writes, renames or links a file
+/// cannot keep its change time. Files below a renamed directory escape this.
+pub fn changed(dir: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let work = dir.join("work");
+    match dir.join("command").symlink_metadata() {
+        Ok(command) => size_where(&work, &|file| {
+            (file.ctime(), file.ctime_nsec()) >= (command.mtime(), command.mtime_nsec())
+        }),
+        Err(_) => size(&work),
+    }
 }
 
 /// The memory a running job holds, without page cache. The kernel lets that
@@ -943,6 +963,35 @@ pub fn action(action: &str, id: &str, extra: Option<&str>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_files_changed_since_the_job_arrived_count() {
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("compute-changed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let work = dir.join("work");
+        fs::create_dir_all(work.join("sub")).unwrap();
+        for (name, bytes) in [("kept", 1), ("sub/kept", 2), ("edited", 4), ("moved", 8)] {
+            fs::write(work.join(name), vec![0; bytes]).unwrap();
+        }
+        assert_eq!(changed(&dir), 15);
+        // Longer than the clock of file times takes to tick.
+        let tick = || std::thread::sleep(Duration::from_millis(50));
+        tick();
+        fs::write(dir.join("command"), "").unwrap();
+        assert_eq!(changed(&dir), 0);
+        tick();
+        // A job can put a file's size and modification time back.
+        let edited = fs::File::options().write(true).open(work.join("edited"));
+        let edited = edited.unwrap();
+        let time = edited.metadata().unwrap().modified().unwrap();
+        std::io::Write::write_all(&mut &edited, b"fake").unwrap();
+        edited.set_modified(time).unwrap();
+        fs::rename(work.join("moved"), work.join("sub/moved")).unwrap();
+        fs::write(work.join("sub/new"), [0; 16]).unwrap();
+        assert_eq!((changed(&dir), size(&work)), (28, 31));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn progress_is_one_short_line_from_a_regular_file() {

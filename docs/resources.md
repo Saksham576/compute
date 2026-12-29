@@ -151,8 +151,9 @@ depends on compression, the job's writes and changed snapshot extents.
 on workers and the scheduler alike. By default it keeps 5%, between
 64 MiB and 8 GiB. Input staging, collection, fetches and Nix copies check
 the destination first, and receiving rsync processes check during the
-transfer. The estimates count the whole tree or closure, even inputs that
-collection links and store paths already present.
+transfer. Collection leaves out inputs that the job did not touch, since
+the scheduler links its own copy. Other estimates count the whole tree or
+closure, even store paths already present.
 
 The worker checks free space about once a second. At the reserve it stops
 the job in RAM, without starting a dump, and resumes it when space

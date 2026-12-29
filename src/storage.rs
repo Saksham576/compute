@@ -88,6 +88,20 @@ pub fn check(path: &Path, bytes: u64) -> io::Result<()> {
 // Called by the client and dispatcher. Only the peer knows its configured
 // reserve and which filesystem backs the destination.
 pub fn remote(host: &str, worker: bool, target: &str) -> Result<u64, Box<dyn std::error::Error>> {
+    ask(host, worker, &[target])
+}
+
+/// How much space the result of job ID on worker HOST needs, without the
+/// inputs it left alone if those will be LINKED. A worker from before this
+/// ignores the second argument and counts everything.
+pub fn result(host: &str, id: &str, linked: bool) -> Result<u64, Box<dyn std::error::Error>> {
+    ask(host, true, &[id, CHANGED][..1 + usize::from(linked)])
+}
+
+/// Asks a worker's disk probe to leave out unchanged inputs.
+pub const CHANGED: &str = "changed";
+
+fn ask(host: &str, worker: bool, target: &[&str]) -> Result<u64, Box<dyn std::error::Error>> {
     let mut cmd = if worker {
         crate::scheduler::ssh(host)
     } else {
@@ -96,14 +110,12 @@ pub fn remote(host: &str, worker: bool, target: &str) -> Result<u64, Box<dyn std
         cmd
     };
     let out = cmd
-        .args([
-            if worker {
-                "queue-space"
-            } else {
-                "scheduler-space"
-            },
-            target,
-        ])
+        .arg(if worker {
+            "queue-space"
+        } else {
+            "scheduler-space"
+        })
+        .args(target)
         .output()?;
     if !out.status.success() {
         return Err("remote disk probe failed".into());
@@ -111,7 +123,9 @@ pub fn remote(host: &str, worker: bool, target: &str) -> Result<u64, Box<dyn std
     Ok(std::str::from_utf8(&out.stdout)?.trim().parse()?)
 }
 
-pub fn probe(target: &str) -> io::Result<u64> {
+/// Answer a peer about TARGET. CHANGED leaves out the inputs that a result
+/// still holds as they came.
+pub fn probe(target: &str, changed: bool) -> io::Result<u64> {
     let root = crate::queue::root();
     match target {
         // The same commitments as a claim. A running job may still write
@@ -126,7 +140,11 @@ pub fn probe(target: &str) -> io::Result<u64> {
             if !dir.join("result").exists() {
                 return Err(io::Error::other("result unavailable"));
             }
-            let work = crate::jobs::size(&dir.join("work"));
+            let work = if changed {
+                crate::jobs::changed(&dir)
+            } else {
+                crate::jobs::size(&dir.join("work"))
+            };
             if crate::queue::scheduling() {
                 Ok(work)
             } else {

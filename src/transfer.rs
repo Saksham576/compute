@@ -385,7 +385,9 @@ fn copy_out(host: Option<&OsStr>, id: &str, relative: &str, destination: &Path) 
 }
 
 pub fn collect(host: &str, id: &str, dir: &Path) -> Result<()> {
-    crate::storage::check(dir, crate::storage::remote(host, true, id)?)?;
+    // Should the worker refuse to link after all, receive stops at the reserve.
+    let linked = crate::scheduler::inputs(dir).is_some();
+    crate::storage::check(dir, crate::storage::result(host, id, linked)?)?;
     let source = location(queue::DEFAULT_ROOT, Some(host.as_ref()), &format!("{id}/"))?;
     let mut metadata = Command::new("rsync");
     metadata

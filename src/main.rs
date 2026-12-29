@@ -174,7 +174,9 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
         queue::enter_scheduler();
     }
     if first == "scheduler-space" || first == "queue-space" {
-        println!("{}", storage::probe(&word(&mut args)?)?);
+        let target = word(&mut args)?;
+        let changed = args.next().is_some_and(|arg| arg == storage::CHANGED);
+        println!("{}", storage::probe(&target, changed)?);
         return Ok(ExitCode::SUCCESS);
     }
     if first == "dispatch" {
