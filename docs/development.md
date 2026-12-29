@@ -91,6 +91,7 @@ NixOS virtual machines with KVM. Run one alone with
 | `ssh` | A client and two workers, one of them also the scheduler, over real OpenSSH and rsync: staging, shared and offered inputs, unchanged inputs in results and the space they save, snapshots, arrays, dependencies, placement, draining, lost connections, a full disk, events, key restrictions and a signed Nix package |
 | `power` | Returning a worker that compute woke to power-off or suspension, with a job, a login, an inhibitor, a desktop session's hints and an RTC alarm |
 | `local` | The Python tests as an ordinary user, with a queue that takes the reflink backend and the pinned nixpkgs offline |
+| `notify` | Desktop notifications from the Home Manager module's service, shown by mako under a headless compositor, also for jobs that finished after a logout |
 | `module` | Module evaluation and generated configuration |
 
 `nix flake check --max-jobs 3 --keep-going -L` runs several at once and

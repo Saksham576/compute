@@ -323,7 +323,8 @@ All client jobs go through one scheduler.
 
 - nix/nixos.nix defines the worker and its queued jobs, nix/scheduler.nix
   the scheduler, its inventory and wake targets, and nix/home-manager.nix
-  the client.
+  the client and its notification service. That service uses only
+  notify-send, so that it suits any notification daemon.
 - Preserve idle CPU scheduling, nice 19, idle I/O, memory limits, GPU
   isolation and the private network by default. worker.criu.enable grants
   compute-keeper its capabilities, worker.gpu.enable opens only NVIDIA
@@ -352,8 +353,8 @@ The flake check builds generated units and the package, whose build runs
 the cargo tests, then boots each nix/*-test.nix with KVM.
 [docs/development.md](docs/development.md#virtual-machine-tests) says what
 each covers and how to run one alone. Nix may warn about the custom
-homeModules output. Evaluate the Home Manager module separately, in
-a configuration that imports it.
+homeModules output. The notify check evaluates the Home Manager module with
+stub options only, so also evaluate it in a configuration that imports it.
 
 Every test must run in the flake check. A test that needs a live host is
 an optional extra, and a VM test covers the same behaviour. That includes

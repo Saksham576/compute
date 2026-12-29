@@ -30,8 +30,7 @@ Checked items track implementation. Hardware validation is tracked separately.
 | 1 | Run CUDA jobs through the deployed keeper, then restore one after a real reboot | §8.6 |
 | 2 | Verify a real return to sleep after a wake | §6 |
 | 3 | Measure desktop and server responsiveness, then tune CPU and GPU responses | §8.4–§8.6 |
-| 4 | Notify about finished and failed jobs, and show counts in Waybar | §9 |
-| 5 | Fetch a result straight from the local worker | §5 |
+| 4 | Fetch a result straight from the local worker | §5 |
 
 The first three need real hardware and someone beside it, so code work can
 continue between them. The scheduler withdraws unstarted jobs and the
@@ -605,7 +604,8 @@ to one bar or notification daemon.
   client, and catches up on those from while the client was away.
 - [x] Let `submit --notify` mark the jobs that someone wants to hear about,
   so that a queue of small jobs stays quiet.
-- [ ] Show marked events as desktop notifications through Home Manager.
+- [x] Show marked events as desktop notifications through Home Manager, with
+  any daemon for the desktop notification specification.
 - [ ] Record checkpoint errors as events. The scheduler learns only a job's
   state from its worker, so the worker must first report them.
 - [ ] Add runtime and power statistics.

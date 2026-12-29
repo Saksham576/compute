@@ -75,6 +75,11 @@
           inherit pkgs;
           module = self.nixosModules.default;
         };
+        notify = import ./nix/notify-test.nix {
+          inherit pkgs;
+          module = self.nixosModules.default;
+          homeModule = self.homeModules.default;
+        };
         local = import ./nix/local-test.nix {
           inherit pkgs nixpkgs;
           package = self.packages.${system}.default;

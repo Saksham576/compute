@@ -126,6 +126,30 @@ programs.ssh.settings.compute-events = {
 follows events unattended. A client key that needs nobody present works as
 well.
 
+### Desktop notifications
+
+```nix
+programs.compute.notifications = {
+  enable = true;
+  scheduler = "compute-events";
+};
+```
+
+This shows a notification when a job submitted with `--notify` ends, and
+when a worker that holds one is lost or back. A user service runs
+`compute events --exec` during the graphical session, with a script around
+`notify-send`. Any daemon for the desktop notification specification, such
+as mako or dunst, shows the result. Failures and lost workers have critical
+urgency, which most daemons keep on screen until dismissed. What happened
+while you were logged out or asleep follows once you are back.
+
+`notifications.scheduler` is the SSH alias to use, by default the client's
+own. `notifications.command` replaces the script, for example to send
+events to a phone, and runs for every event, marked or not. The session
+must start systemd's `graphical-session.target`, as Home Manager's
+compositor modules and UWSM do. `journalctl --user -u
+compute-notifications` tells why nothing arrives.
+
 ## Persistent state
 
 On machines with an ephemeral root, persist these directories, each with
@@ -142,6 +166,10 @@ key or the scheduler's state. The scheduler keeps submitted inputs and
 collected results, which share the files that a job left unchanged.
 Budget disk for both, and on workers for each job's working tree and
 checkpoints. See [disk space](resources.md#disk-space).
+
+A client that follows events keeps its place in
+`~/.local/state/compute/events`. Without it, the client starts again with
+events from then on.
 
 ## Option reference
 
@@ -175,8 +203,15 @@ described in [managing workers](workers.md#automatic-resource-management).
 | `scheduler.workers.NAME` | | `hostName`, `port`, `user`, `local`, `publicKey` and `wake` for each worker |
 | `package` | this flake's | The compute package |
 
-The Home Manager module has `programs.compute.enable` and
-`programs.compute.scheduler`, the SSH alias.
+The Home Manager module's options live under `programs.compute`.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `enable` | false | Install the client and set `COMPUTE_SCHEDULER` |
+| `scheduler` | | The SSH alias of the scheduler |
+| `notifications.enable` | false | Show [desktop notifications](#desktop-notifications) |
+| `notifications.scheduler` | `scheduler` | The SSH alias to follow events through |
+| `notifications.command` | a `notify-send` script | Program and arguments to run for every event |
 
 ## Upgrading
 

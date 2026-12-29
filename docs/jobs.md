@@ -194,7 +194,9 @@ as `compute inspect` reports it, or its `array` or `worker`.
 `--notify` marks the events of a job that someone wants to hear about, so
 that a queue of small jobs stays quiet. An array is marked once, when its
 last element finishes, and a job that was cancelled is not marked. Events
-of a worker are marked while it holds such a job.
+of a worker are marked while it holds such a job. The Home Manager module
+can show marked events as [desktop
+notifications](setup.md#desktop-notifications).
 
 ## Controlling a job
 
