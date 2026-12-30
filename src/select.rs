@@ -332,7 +332,7 @@ fn local(probe_gpu: bool) -> Result<Load> {
         memory: resources::memory(),
         disk: Some(free.disk),
         vram: if probe_gpu {
-            resources::gpu().map(|g| g.0)
+            resources::gpu().and_then(|gpu| gpu.free)
         } else {
             None
         },
