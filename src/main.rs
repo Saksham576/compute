@@ -264,6 +264,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
                 origin: None,
                 offer: offer.as_deref(),
                 source: fate.strip_prefix(offer::FROM),
+                resembled: None,
             },
         });
         println!(
